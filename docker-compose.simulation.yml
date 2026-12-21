@@ -1,0 +1,40 @@
+services:
+  approver:
+    build: .
+    env_file: .env.simulation
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # A named volume preserves the image's writable /data ownership.
+      # A host bind mount may be root-owned and prevent AuditLog from creating
+      # its lock file, which makes GET /decisions fail even when empty.
+      - simulation-audit-data:/data
+    depends_on:
+      - fake-cyberark
+      - fake-itsupport
+    restart: unless-stopped
+
+  fake-cyberark:
+    image: python:3.11-slim
+    working_dir: /simulator
+    volumes:
+      - ./simulator:/simulator:ro
+    command: >-
+      sh -c "pip install --no-cache-dir fastapi==0.115.6 uvicorn==0.34.0
+      && uvicorn fake_cyberark:app --host 0.0.0.0 --port 8100"
+    ports:
+      - "127.0.0.1:8100:8100"
+
+  fake-itsupport:
+    image: python:3.11-slim
+    working_dir: /simulator
+    volumes:
+      - ./simulator:/simulator:ro
+    command: >-
+      sh -c "pip install --no-cache-dir fastapi==0.115.6 uvicorn==0.34.0
+      && uvicorn fake_itsupport:app --host 0.0.0.0 --port 8200"
+    ports:
+      - "127.0.0.1:8200:8200"
+
+volumes:
+  simulation-audit-data:

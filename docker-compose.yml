@@ -1,0 +1,31 @@
+services:
+  approver:
+    image: harbor.abbank.vn/itg-ai/cyberark-python-deps:py312-v1
+    container_name: cyberark-agent-dev
+    working_dir: /srv
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/srv
+      # Keep the audit log on the host. Ensure ./data is writable by the
+      # container user before startup; bind mounts do not fix host ownership.
+      - ./data:/data
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+    networks:
+      itsm-net:
+        aliases:
+          - cyberark-approver
+    restart: unless-stopped
+
+networks:
+  itsm-net:
+    external: true
+    name: itsm-agent_itsm-net
