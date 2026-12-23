@@ -10,6 +10,10 @@ from pathlib import Path
 from app.models import Decision
 
 #: Events of a human rejection sent to CyberArk (CYBERARK_REJECT_ENABLED).
+#: Thao tác vận hành không gắn với request: có trong file audit nhưng không phải quyết định,
+#: nên ``read`` (trang "Lịch sử quyết định") bỏ qua. Client hiện có coi mọi dòng là quyết định.
+OPERATIONAL_EVENTS = frozenset({"auto_review_toggle"})
+
 _REJECTION_EVENTS = (
     "human_rejection_started", "human_rejection_uncertain", "human_rejection_applied",
     "human_rejection_reconciled_confirmed", "human_rejection_reconciled_not_applied",
@@ -61,6 +65,20 @@ class AuditLog:
         if decision.evidence is not None:
             entry["snapshot_fingerprint"] = decision.evidence.snapshot_fingerprint
         self._write(entry)
+
+    def record_event(self, event: str, actor: str, **fields) -> None:
+        """Một thao tác vận hành không gắn với request (vd. bật/tắt auto review)."""
+        if event not in OPERATIONAL_EVENTS:
+            raise ValueError(f"unknown operational event: {event}")
+        entry = {
+            "ts": datetime.now(UTC).isoformat(),
+            "actor": actor,
+            "actor_verified": False,
+            "event": event,
+            **fields,
+        }
+        with self.locked():
+            self._write(entry)
 
     def record(self, decision: Decision, actor: str, applied: bool, event: str = "decision") -> None:
         with self.locked():
@@ -136,27 +154,34 @@ class AuditLog:
         return entry
 
     def read(self, limit: int, offset: int) -> tuple[list[dict], int]:
-        """Mới nhất trước; trả (các dòng của trang, tổng số dòng). Chưa có file = chưa có gì."""
+        """Các quyết định, mới nhất trước; trả (trang, tổng số quyết định). Bỏ qua
+        ``OPERATIONAL_EVENTS``. Chưa có file = chưa có gì."""
         try:
             # Include lock acquisition in the guarded block: a bind-mounted /data
             # can be readable while still refusing creation of the .lock file.
             with self.locked():
                 try:
                     with self._path.open(encoding="utf-8") as f:
-                        total = sum(1 for line in f if line.strip())
+                        # Validate every record (also off-page) so corruption remains visible.
+                        total = sum(1 for _ in self._decisions(f))
                         stop = max(0, total - offset)
                         start = max(0, stop - limit)
                         f.seek(0)
-                        page = []
-                        records = (line for line in f if line.strip())
-                        for index, line in enumerate(records):
-                            # Validate even off-page records so corruption remains visible.
-                            entry = self._parse_entry(line)
-                            if start <= index < stop:
-                                page.append(entry)
+                        page = [
+                            entry for index, entry in enumerate(self._decisions(f))
+                            if start <= index < stop
+                        ]
                 except FileNotFoundError:
                     return [], 0
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise RuntimeError("audit log unavailable") from exc
         page.reverse()
         return page, total
+
+    @classmethod
+    def _decisions(cls, lines) -> Iterator[dict]:
+        for line in lines:
+            if line.strip():
+                entry = cls._parse_entry(line)
+                if entry.get("event") not in OPERATIONAL_EVENTS:
+                    yield entry

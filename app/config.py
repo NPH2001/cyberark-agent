@@ -65,6 +65,19 @@ class Settings:
     # off keeps it in the local audit log. Turn on after a contract test with the PVWA.
     cyberark_reject_enabled: bool = False
     ai_review_feedback_path: str = "/data/ai_review_feedback.db"
+    # Auto review: scan pending requests and evaluate them (dry run + AI Review) right away.
+    # It never approves or rejects on CyberArk. The on/off switch is kept in the store;
+    # AUTO_REVIEW_DEFAULT_ENABLED applies only until someone flips it.
+    auto_review_db_path: str = "/data/auto_review.db"
+    auto_review_worker_enabled: bool = True
+    auto_review_default_enabled: bool = False
+    auto_review_interval_seconds: int = 30
+    auto_review_concurrency: int = 2
+    auto_review_max_per_cycle: int = 10
+    auto_review_max_attempts: int = 3
+    auto_review_retry_base_seconds: int = 60
+    auto_review_result_ttl_seconds: int = 1800
+    auto_review_retention_days: int = 30
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -113,4 +126,14 @@ class Settings:
             ai_review_feedback_path=os.getenv(
                 "AI_REVIEW_FEEDBACK_PATH", "/data/ai_review_feedback.db"
             ),
+            auto_review_db_path=os.getenv("AUTO_REVIEW_DB_PATH", "/data/auto_review.db"),
+            auto_review_worker_enabled=_bool_env("AUTO_REVIEW_WORKER_ENABLED", True),
+            auto_review_default_enabled=_bool_env("AUTO_REVIEW_DEFAULT_ENABLED", False),
+            auto_review_interval_seconds=int(os.getenv("AUTO_REVIEW_INTERVAL_SECONDS", "30")),
+            auto_review_concurrency=int(os.getenv("AUTO_REVIEW_CONCURRENCY", "2")),
+            auto_review_max_per_cycle=int(os.getenv("AUTO_REVIEW_MAX_PER_CYCLE", "10")),
+            auto_review_max_attempts=int(os.getenv("AUTO_REVIEW_MAX_ATTEMPTS", "3")),
+            auto_review_retry_base_seconds=int(os.getenv("AUTO_REVIEW_RETRY_BASE_SECONDS", "60")),
+            auto_review_result_ttl_seconds=int(os.getenv("AUTO_REVIEW_RESULT_TTL_SECONDS", "1800")),
+            auto_review_retention_days=int(os.getenv("AUTO_REVIEW_RETENTION_DAYS", "30")),
         )
