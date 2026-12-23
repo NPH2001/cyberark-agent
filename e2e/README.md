@@ -33,7 +33,7 @@ Biến môi trường:
 ## Chạy
 
 ```bash
-python -m pytest e2e -p no:cacheprovider          # 22 kịch bản
+python -m pytest e2e -p no:cacheprovider          # 23 kịch bản
 python e2e/stack.py                               # chỉ dựng stack để thử bằng tay
 python e2e/bench.py --baseline-dist <frontend cũ đã build> --runs 30 --out bench.json
 ```

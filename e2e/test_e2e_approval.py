@@ -23,7 +23,7 @@ def events(stack, request_id: str) -> list[str]:
 
 def dry_run(page, request_id: str, badge: str):
     row(page, request_id).get_by_role("button", name="Đánh giá thử").click()
-    expect(row(page, request_id).locator(".pill")).to_have_text(badge)
+    expect(row(page, request_id).locator(".access-outcome .pill")).to_have_text(badge)
 
 
 def approve(page, request_id: str, *, double: bool = False):
@@ -58,9 +58,11 @@ def test_valid_request_is_reviewed_read_only_then_approved_exactly_once(stack, l
 
     row(page, APPROVE_ID).get_by_role("button", name="Chi tiết").click()
     expect(page.get_by_text("Đã lấy được CR")).to_be_visible()
-    assert op.calls(r"/api/security/requests/") == [
+    # Reviewers' notes are read too when auto review is on (a GET, nothing evaluated or decided).
+    assert [c for c in op.calls(r"/api/security/requests/") if not c[1].endswith("/comments")] == [
         ("GET", f"http://127.0.0.1:14173/api/security/requests/{APPROVE_ID}/review")
     ]
+    assert {m for m, _ in op.calls(r"/api/security/requests/.*/comments$")} <= {"GET"}
     assert stack.audit() == []  # the review wrote nothing
 
     dry_run(page, APPROVE_ID, "Đạt điều kiện (chưa duyệt)")
@@ -375,3 +377,29 @@ def test_layout_has_no_page_level_horizontal_scroll(stack, login):
         expect(row(page, APPROVE_ID)).to_be_visible()
         overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
         assert overflow <= 1, f"{width}px: page scrolls sideways by {overflow}px"
+
+
+# 15 --------------------------------------------------------------------------------------
+
+
+def test_auto_review_in_the_approval_table_never_approves(stack, login):
+    admin = login("e2e_admin")
+    page = admin.open("access-approval")
+    switch = page.get_by_role("switch", name="Tự động quét và đánh giá")
+    try:
+        switch.click()
+        expect(page.get_by_text("Đã bật tự động quét và đánh giá.")).to_be_visible()
+        expect(switch).to_have_attribute("aria-checked", "true")
+        page.get_by_role("button", name="Chạy ngay").click()
+        # The result lands in its own column of the same table, within a poll or two.
+        expect(row(page, APPROVE_ID).get_by_text("Chính sách: đạt")).to_be_visible(timeout=30_000)
+        expect(row(page, APPROVE_ID).get_by_text("Bấm “Đánh giá thử” để duyệt")).to_be_visible()
+        expect(row(page, APPROVE_ID).get_by_role("button", name="Duyệt thật")).to_be_disabled()
+        # The person's own dry run still drives "Duyệt thật"; the selector reads only that cell.
+        dry_run(page, APPROVE_ID, "Đạt điều kiện (chưa duyệt)")
+        expect(row(page, APPROVE_ID).get_by_role("button", name="Duyệt thật")).to_be_enabled()
+        assert stack.confirms()[APPROVE_ID] == 0
+        assert not any(e.get("applied") for e in stack.audit() if e.get("request_id") == APPROVE_ID)
+    finally:
+        # Later scenarios count audit events: no scheduled cycle may run behind them.
+        assert admin.api("PUT", "/api/security/auto-review/enabled", data={"enabled": False}).status == 200
