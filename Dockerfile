@@ -1,4 +1,6 @@
-FROM harbor.abbank.vn/itg-ai/weekly-report/python:3.11-slim
+# Override with --build-arg PYTHON_IMAGE=python:3.11-slim when harbor is unreachable.
+ARG PYTHON_IMAGE=harbor.abbank.vn/itg-ai/weekly-report/python:3.11-slim
+FROM ${PYTHON_IMAGE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv
 COPY requirements.txt .
