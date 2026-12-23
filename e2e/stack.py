@@ -73,11 +73,40 @@ class Stack:
         self.sim("POST", "/sim/e2e/confirm-delay", json={"seconds": 0})
         self.sim("POST", "itsupport:/sim/reset")
         (self.workdir / "audit.jsonl").write_text("", encoding="utf-8")
+        (self.workdir / "classifier.json").unlink(missing_ok=True)  # back to "disabled"
+        reasons = self.workdir / "reasons.db"
+        if reasons.exists():
+            db = sqlite3.connect(reasons)
+            db.execute("DELETE FROM security_reason_knowledge")
+            db.execute("DELETE FROM security_reason_feedback")
+            db.commit()
+            db.close()
         feedback = self.workdir / "ai-feedback.db"
         if feedback.exists():
             db = sqlite3.connect(feedback)
             db.execute("DELETE FROM ai_review_feedback")
             db.commit()
+            db.close()
+
+    def script_classifier(self, *queue: str, default: str = "completed") -> None:
+        """Next answers of the reason classifier (see ``e2e/agent_app.py``)."""
+        import json
+
+        path = self.workdir / "classifier.json"
+        path.write_text(json.dumps({"queue": list(queue), "default": default}), encoding="utf-8")
+
+    def classifier_calls(self) -> int:
+        import json
+
+        path = self.workdir / "classifier.json"
+        return json.loads(path.read_text(encoding="utf-8")).get("calls", 0) if path.exists() else 0
+
+    def reason_rows(self, table: str = "security_reason_feedback") -> list[dict]:
+        db = sqlite3.connect(self.workdir / "reasons.db")
+        db.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in db.execute(f"SELECT * FROM {table}")]  # noqa: S608 - test table name
+        finally:
             db.close()
 
     def stop(self) -> None:
@@ -131,6 +160,7 @@ def start(workdir: Path | None = None, *, build: bool = True) -> Stack:
         "AI_REVIEW_ENABLED": "false",
         "CYBERARK_REJECT_ENABLED": "true",
         "AI_REVIEW_FEEDBACK_PATH": str(workdir / "ai-feedback.db"),
+        "E2E_CLASSIFIER_FILE": str(workdir / "classifier.json"),
     }
     if build:
         subprocess.run(["npm", "run", "build"], cwd=ITSM / "frontend", check=True,
@@ -140,7 +170,7 @@ def start(workdir: Path | None = None, *, build: bool = True) -> Stack:
          url("cyberark") + "/sim/state"),
         ("itsupport", [root_py, "-m", "uvicorn", "simulator.fake_itsupport:app"], agent_env, ROOT,
          url("itsupport")),
-        ("agent", [root_py, "-m", "uvicorn", "app.main:app"], agent_env, ROOT,
+        ("agent", [root_py, "-m", "uvicorn", "e2e.agent_app:app"], agent_env, ROOT,
          url("agent") + "/health"),
         ("bff", [itsm_py, str(ROOT / "e2e" / "bff_app.py"), "--db", str(workdir / "itsm.db"),
                  "--approver", url("agent"),
