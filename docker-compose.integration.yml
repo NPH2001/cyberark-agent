@@ -1,0 +1,179 @@
+# ITSM Agent + CyberArk AI Approver, connected, on fakes only (no real PVWA/ITSupport/SDP).
+#
+#   Browser -> frontend (nginx, :8080) -> itsm-agent (BFF, /api/security)
+#           -> approver (cyberark-agent, :8000) -> fake-cyberark (:8100) + fake-itsupport (:8200)
+#
+# Start (from this repo; the itsm-agent checkout must sit next to it, or set ITSM_AGENT_REPO):
+#   docker compose -f docker-compose.integration.yml up --build
+# Then:
+#   - connection-check prints each hop (agent health, agent capabilities, BFF login,
+#     BFF -> agent pending list); rerun it any time:
+#       docker compose -f docker-compose.integration.yml run --rm connection-check
+#   - open http://localhost:8080, sign in as ITSM_ADMIN_USER / ITSM_ADMIN_PASSWORD
+#     (defaults below), tab "Duyệt truy cập đặc quyền".
+# Reset everything (accounts, audit, fake state): ... down -v
+#
+# Local test only: the default keys/password are public. Never point this at real systems.
+
+x-keys:
+  approver-api-key: &approver_api_key ${INTEGRATION_API_KEY:-simulation-api-key}
+  reason-admin-key: &reason_admin_key ${INTEGRATION_REASON_KEY:-simulation-reason-admin-key}
+
+services:
+  fake-cyberark:
+    image: python:3.11-slim
+    working_dir: /simulator
+    volumes:
+      - ./simulator:/simulator:ro
+    command: >-
+      sh -c "pip install --no-cache-dir fastapi==0.115.6 uvicorn==0.34.0
+      && uvicorn fake_cyberark:app --host 0.0.0.0 --port 8100"
+    ports:
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/sim/state', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  fake-itsupport:
+    image: python:3.11-slim
+    working_dir: /simulator
+    volumes:
+      - ./simulator:/simulator:ro
+    command: >-
+      sh -c "pip install --no-cache-dir fastapi==0.115.6 uvicorn==0.34.0
+      && uvicorn fake_itsupport:app --host 0.0.0.0 --port 8200"
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8200), 3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  approver:
+    build:
+      context: .
+      args:
+        # Public base by default (harbor needs VPN); set PYTHON_IMAGE=harbor.abbank.vn/... to match prod.
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim}
+    env_file: .env.simulation
+    environment:
+      API_KEY: *approver_api_key
+      REASON_KNOWLEDGE_ADMIN_API_KEY: *reason_admin_key
+      AI_REVIEW_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${APPROVER_PORT:-8000}:8000"
+    volumes:
+      - approver-data:/data
+    depends_on:
+      fake-cyberark:
+        condition: service_healthy
+      fake-itsupport:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # Same image as itsm-agent/backend/Dockerfile, minus data-solutions/ (not in the checkout,
+  # so that Dockerfile does not build here; instruction files are not needed for this test).
+  itsm-agent:
+    build: &itsm_build
+      context: ${ITSM_AGENT_REPO:-../itsm-agent}
+      dockerfile_inline: |
+        FROM python:3.11-slim AS builder
+        RUN pip install --no-cache-dir uv
+        COPY backend /src/itsm_agent
+        COPY README.md /src/itsm_agent/README.md
+        RUN uv pip install --system --no-cache /src/itsm_agent
+        FROM python:3.11-slim
+        RUN groupadd --gid 1000 appuser && useradd --uid 1000 --gid appuser --create-home appuser
+        COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
+        COPY --from=builder /usr/local/bin/itsm-agent /usr/local/bin/itsm-agent
+        USER appuser
+        WORKDIR /home/appuser
+        RUN mkdir -p /home/appuser/data
+        COPY --chown=appuser:appuser docs/triage-rules.example.json docs/triage-rules.l1.json docs/mock-sdp.example.json docs/triage-instruction-files.json /home/appuser/docs/
+        ENTRYPOINT ["itsm-agent"]
+        CMD ["--host", "0.0.0.0", "--port", "8080"]
+    image: itsm-agent-integration:local
+    environment: &itsm_env
+      ITSM_AGENT_DB_PATH: /home/appuser/data/itsm-agent.db
+      # Simulated ServiceDesk: no MCP server needed.
+      ITSM_AGENT_MOCK_SDP_FILE: docs/mock-sdp.example.json
+      # The link to cyberark-agent (container DNS name "approver").
+      ITSM_AGENT_CYBERARK_APPROVER_URL: http://approver:8000
+      ITSM_AGENT_CYBERARK_APPROVER_KEY: *approver_api_key
+      ITSM_AGENT_CYBERARK_APPROVER_TIMEOUT: "30"
+      ITSM_AGENT_CYBERARK_REASON_KNOWLEDGE_ENABLED: "true"
+      ITSM_AGENT_CYBERARK_REASON_ADMIN_KEY: *reason_admin_key
+      ITSM_AGENT_COOKIE_SECURE: "false"
+    expose:
+      - "8080"
+    volumes:
+      - itsm-data:/home/appuser/data
+    depends_on:
+      itsm-init:
+        condition: service_completed_successfully
+      approver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+    restart: unless-stopped
+
+  # One-shot: creates the admin account with scopes itsm + security (the CLI cannot set scopes).
+  itsm-init:
+    build: *itsm_build
+    image: itsm-agent-integration:local
+    entrypoint: ["python", "/integration/seed_itsm_user.py"]
+    command: []
+    environment:
+      <<: *itsm_env
+      ITSM_ADMIN_USER: ${ITSM_ADMIN_USER:-admin}
+      ITSM_ADMIN_PASSWORD: ${ITSM_ADMIN_PASSWORD:-Admin@123456}
+    volumes:
+      - itsm-data:/home/appuser/data
+      - ./integration:/integration:ro
+
+  frontend:
+    build: ${ITSM_AGENT_REPO:-../itsm-agent}/frontend
+    environment:
+      API_UPSTREAM: http://itsm-agent:8080
+    ports:
+      - "127.0.0.1:${ITSM_PORT:-8080}:80"
+    depends_on:
+      itsm-agent:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Walks every hop and prints the result; exits non-zero on the first broken link.
+  connection-check:
+    image: python:3.11-slim
+    command: ["python", "/integration/check_connection.py"]
+    environment:
+      APPROVER_URL: http://approver:8000
+      APPROVER_API_KEY: *approver_api_key
+      FRONTEND_URL: http://frontend
+      ITSM_ADMIN_USER: ${ITSM_ADMIN_USER:-admin}
+      ITSM_ADMIN_PASSWORD: ${ITSM_ADMIN_PASSWORD:-Admin@123456}
+    volumes:
+      - ./integration:/integration:ro
+    depends_on:
+      frontend:
+        condition: service_started
+    restart: "no"
+
+volumes:
+  approver-data:
+  itsm-data:

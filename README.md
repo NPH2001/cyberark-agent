@@ -26,6 +26,15 @@ Luồng: `eligibility` (Pending, request còn hiệu lực không quá 24 giờ,
 ## Tự động quét và đánh giá (Auto review)
 
 Worker nền quét request pending và đánh giá thử (policy + AI Review), không bao giờ duyệt hay từ chối; bật/tắt qua `PUT /auto-review/enabled`. Chi tiết luồng, API và cấu hình: [docs/AUTO_REVIEW.md](docs/AUTO_REVIEW.md).
+## Chạy cùng ITSM Agent (giao diện, chỉ dùng fake)
+
+Cần checkout `itsm-agent` nằm cạnh repo này (hoặc đặt `ITSM_AGENT_REPO`):
+
+    docker compose -f docker-compose.integration.yml up --build
+    # Kiểm tra từng chặng kết nối (chạy lại bất cứ lúc nào):
+    docker compose -f docker-compose.integration.yml run --rm connection-check
+
+Mở http://localhost:8080, đăng nhập `admin` / `Admin@123456` (đổi bằng `ITSM_ADMIN_USER`, `ITSM_ADMIN_PASSWORD`), vào tab "Duyệt truy cập đặc quyền". Compose này build approver từ `python:3.11-slim` (đặt `PYTHON_IMAGE` để dùng image harbor như production); `docker build` trực tiếp vẫn mặc định dùng image harbor, đổi bằng `--build-arg PYTHON_IMAGE=python:3.11-slim` khi không vào được harbor. Reset: `down -v`.
 
 ## Quy chuẩn phát triển
 
