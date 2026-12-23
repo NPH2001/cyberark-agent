@@ -16,15 +16,14 @@ import httpx
 
 from app.checks.reason import check_reason
 from app.models import (
+    AccessRequest,
     AIReview,
     AIReviewItem,
-    AccessRequest,
     ChangeRequest,
     CheckResult,
     ReasonClassification,
     ReasonKnowledge,
 )
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -316,7 +315,7 @@ class LiteLLMAIReviewer(AIReviewer):
             if suffix.startswith("```"):
                 suffix = suffix[3:].strip()
             if suffix:
-                raise ValueError("AI response contains text outside JSON")
+                raise ValueError("AI response contains text outside JSON") from None
         verdicts = {"meets_requirements", "does_not_meet_requirements", "uncertain"}
         verdict = data.get("verdict")
         if verdict not in verdicts:

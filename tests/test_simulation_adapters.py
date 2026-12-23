@@ -1,8 +1,13 @@
 import asyncio
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from zoneinfo import ZoneInfo
+
+from app.adapters.cyberark import CyberArkClient
+from app.adapters.itsupport import ITSupportClient
+from simulator.fake_cyberark import app as fake_cyberark_app
+from simulator.fake_itsupport import app as fake_itsupport_app
 
 
 class SyncASGITransport(httpx.BaseTransport):
@@ -27,11 +32,6 @@ class SyncASGITransport(httpx.BaseTransport):
 
     def close(self):
         asyncio.run(self._async_transport.aclose())
-
-from app.adapters.cyberark import CyberArkClient
-from app.adapters.itsupport import ITSupportClient
-from simulator.fake_cyberark import app as fake_cyberark_app
-from simulator.fake_itsupport import app as fake_itsupport_app
 
 
 @pytest.fixture
@@ -68,6 +68,22 @@ def test_fake_cyberark_lists_and_confirms(fake_clients):
     assert request.status == "Pending"
     cyberark.approve(request.id, "simulation approval")
     assert cyberark.get_request(request.id).status == "Confirmed"
+
+
+def test_fake_cyberark_rejects_once_and_reports_failures(fake_clients):
+    from simulator.fake_cyberark import state
+
+    cyberark, _ = fake_clients
+    cyberark.reject("req-vague-001", "Không đủ căn cứ")
+    assert cyberark.get_request("req-vague-001").status == "Rejected"
+    assert state.requests["req-vague-001"].reject_count == 1
+    assert state.requests["req-vague-001"].last_reject_reason == "Không đủ căn cứ"
+    with pytest.raises(httpx.HTTPStatusError):
+        cyberark.reject("req-vague-001", "lần 2")
+    state.faults["reject"] = "http_500"
+    with pytest.raises(httpx.HTTPStatusError):
+        cyberark.reject("req-approve-001", "lỗi")
+    assert state.requests["req-approve-001"].status == "Pending"
 
 
 def test_fake_itsupport_returns_change(fake_clients):
@@ -127,15 +143,16 @@ def test_itsupport_uses_approved_status_and_millisecond_schedule():
     )
     change = client.get("11046")
     assert change.status == "Approved"
-    assert change.start.isoformat() == "2026-12-16T19:00:00+00:00"
-    assert change.end.isoformat() == "2026-12-16T20:30:00+00:00"
+    assert change.start.isoformat() == "2026-12-16T12:00:00+00:00"
+    assert change.end.isoformat() == "2026-12-16T13:30:00+00:00"
     assert change.description == "Kính gửi Anh Chị,\nNội dung | Cập nhật sector 1003"
     client.close()
 
 
 def test_passwordvault_base_url_is_normalized():
     client = CyberArkClient("https://pvwa.example/PasswordVault", "u", "p")
-    assert str(client._http.base_url) == "https://pvwa.example/"
+    request = client._http.build_request("GET", "/PasswordVault/API/IncomingRequests")
+    assert str(request.url) == "https://pvwa.example/PasswordVault/API/IncomingRequests"
     client.close()
 
 

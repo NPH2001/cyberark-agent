@@ -11,8 +11,8 @@ from app.checks.change_request import check_change_request
 from app.checks.eligibility import check_eligibility
 from app.checks.reason import check_reason, extract_cr_id
 from app.models import (
-    AIReview,
     AccessRequest,
+    AIReview,
     CheckResult,
     Decision,
     ITSupportEvidence,
@@ -22,7 +22,6 @@ from app.models import (
     ReviewEvidence,
 )
 from app.ports import ChangeRequestPort
-
 
 LOGGER = logging.getLogger(__name__)
 

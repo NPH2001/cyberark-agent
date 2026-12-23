@@ -4,7 +4,7 @@ from __future__ import annotations
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -21,7 +21,9 @@ class FakeRequest:
     end: datetime
     status: str = "Pending"
     confirm_count: int = 0
+    reject_count: int = 0
     last_confirm_reason: str = ""
+    last_reject_reason: str = ""
 
     def as_pvwa(self) -> dict[str, Any]:
         return {
@@ -46,7 +48,7 @@ class FakeCyberArkState:
     faults: dict[str, str] = field(default_factory=dict)
 
     def reset(self) -> None:
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = datetime.now(UTC).replace(microsecond=0)
         self.requests = {
             "req-approve-001": FakeRequest(
                 "req-approve-001", "alice", "App_Safe", "svc_app",
@@ -163,6 +165,21 @@ def confirm(request_id: str, payload: dict[str, Any], authorization: str | None 
     return {"requestId": request_id, "status": request.status}
 
 
+@app.post("/PasswordVault/API/IncomingRequests/{request_id}/Reject")
+def reject(request_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _fault("reject")
+    _check_auth(authorization)
+    request = state.requests.get(request_id)
+    if request is None:
+        raise HTTPException(404, "request not found")
+    if request.status.lower() != "pending":
+        raise HTTPException(409, "request is no longer pending")
+    request.status = "Rejected"
+    request.reject_count += 1
+    request.last_reject_reason = str(payload.get("reason", ""))
+    return {"requestId": request_id, "status": request.status}
+
+
 @app.post("/sim/reset")
 def reset() -> dict[str, str]:
     state.reset()
@@ -189,7 +206,7 @@ def scenario(scenario: str) -> dict[str, Any]:
 def set_fault(payload: dict[str, str]) -> dict[str, Any]:
     operation = payload.get("operation", "")
     mode = payload.get("mode", "")
-    if operation not in {"logon", "auth", "list", "get", "confirm"}:
+    if operation not in {"logon", "auth", "list", "get", "confirm", "reject"}:
         raise HTTPException(422, "unknown operation")
     state.faults[operation] = mode
     return {"operation": operation, "mode": mode}
@@ -206,6 +223,8 @@ def simulation_state() -> dict[str, Any]:
                 "status": value.status,
                 "confirm_count": value.confirm_count,
                 "last_confirm_reason": value.last_confirm_reason,
+                "reject_count": value.reject_count,
+                "last_reject_reason": value.last_reject_reason,
             }
             for key, value in state.requests.items()
         },

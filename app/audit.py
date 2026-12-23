@@ -1,14 +1,19 @@
 import fcntl
 import json
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
 
 from app.models import Decision
 
+#: Events of a human rejection sent to CyberArk (CYBERARK_REJECT_ENABLED).
+_REJECTION_EVENTS = (
+    "human_rejection_started", "human_rejection_uncertain", "human_rejection_applied",
+    "human_rejection_reconciled_confirmed", "human_rejection_reconciled_not_applied",
+)
 
 class AuditLog:
     """Ghi JSONL bền vững và khóa liên process cho audit/operation state."""
@@ -39,11 +44,12 @@ class AuditLog:
     ) -> None:
         """Write one event while the caller owns ``locked()``."""
         entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "actor": actor,
             "actor_verified": False,
             "request_id": decision.request_id,
             "outcome": decision.outcome.value,
+            "status": decision.status,
             "applied": applied,
             "event": event,
             "checks": [asdict(c) for c in decision.checks],
@@ -77,6 +83,7 @@ class AuditLog:
                             "human_approval_started", "human_approval_applied",
                             "human_approval_uncertain", "human_rejected",
                             "human_approval_reconciled_confirmed", "human_approval_reconciled_not_applied",
+                            *_REJECTION_EVENTS,
                         }:
                             state = event
                 return state
@@ -92,12 +99,22 @@ class AuditLog:
         }
 
     def has_rejected_locked(self, request_id: str) -> bool:
-        return self._operation_state_locked(request_id) == "human_rejected"
+        return self._operation_state_locked(request_id) in {
+            "human_rejected", "human_rejection_applied", "human_rejection_reconciled_confirmed",
+        }
 
     def has_terminal_human_decision_locked(self, request_id: str) -> bool:
         return self._operation_state_locked(request_id) in {
             "human_rejected", "human_approval_applied",
             "human_approval_reconciled_confirmed", "human_approval_reconciled_not_applied",
+            "human_rejection_applied", "human_rejection_reconciled_confirmed",
+            "human_rejection_reconciled_not_applied",
+        }
+
+    def has_unresolved_rejection_locked(self, request_id: str) -> bool:
+        """A Reject sent to CyberArk whose outcome is unknown: nothing else may be sent."""
+        return self._operation_state_locked(request_id) in {
+            "human_rejection_started", "human_rejection_uncertain",
         }
 
     def has_unresolved_approval_locked(self, request_id: str) -> bool:
@@ -126,10 +143,20 @@ class AuditLog:
             with self.locked():
                 try:
                     with self._path.open(encoding="utf-8") as f:
-                        entries = [self._parse_entry(line) for line in f if line.strip()]
+                        total = sum(1 for line in f if line.strip())
+                        stop = max(0, total - offset)
+                        start = max(0, stop - limit)
+                        f.seek(0)
+                        page = []
+                        records = (line for line in f if line.strip())
+                        for index, line in enumerate(records):
+                            # Validate even off-page records so corruption remains visible.
+                            entry = self._parse_entry(line)
+                            if start <= index < stop:
+                                page.append(entry)
                 except FileNotFoundError:
                     return [], 0
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise RuntimeError("audit log unavailable") from exc
-        entries.reverse()
-        return entries[offset : offset + limit], len(entries)
+        page.reverse()
+        return page, total

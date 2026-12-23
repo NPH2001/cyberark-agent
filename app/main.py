@@ -5,28 +5,27 @@ import re
 import secrets
 from datetime import datetime
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, root_validator, validator
 
 from app.adapters.cyberark import CyberArkClient
 from app.adapters.itsupport import ITSupportClient
 from app.ai_review import AIReviewer, DisabledAIReviewer, LiteLLMAIReviewer, MisconfiguredAIReviewer
+from app.ai_review_feedback import AIReviewFeedbackStore, DuplicateFeedback
 from app.audit import AuditLog
 from app.config import Settings
 from app.evaluator import Evaluator
 from app.models import (
     AccessRequest,
-    ChangeRequest,
     Decision,
     HumanAction,
     ITSupportEvidence,
-    ReasonKnowledge,
     ReasonClassification,
+    ReasonKnowledge,
 )
 from app.reason_knowledge import ReasonKnowledgeStore
 from app.service import ApprovalService
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -156,6 +155,29 @@ class ReasonClassificationIn(BaseModel):
     reason_text: str = Field(min_length=1, max_length=2000)
 
 
+class AIReviewFeedbackIn(BaseModel):
+    snapshot_fingerprint: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
+    ai_verdict: str = Field(pattern=r"^(meets_requirements|does_not_meet_requirements|uncertain)$")
+    feedback: str = Field(pattern=r"^(correct|incorrect)$")
+    comment: str = Field(default="", max_length=1000)
+
+
+class AIReviewFeedbackOut(BaseModel):
+    id: str
+    request_id: str
+    snapshot_fingerprint: str
+    ai_verdict: str
+    feedback: str
+    comment: str
+    actor: str
+    created_at: str
+
+
+class AIReviewFeedbackPage(BaseModel):
+    total: int
+    items: list[AIReviewFeedbackOut]
+
+
 class ReasonFeedbackIn(BaseModel):
     reason_text: str = Field(min_length=1, max_length=2000)
     feedback: str = Field(pattern=r"^(correct|incorrect)$")
@@ -263,30 +285,8 @@ def actor_of(x_actor: str = Header(default="")) -> str:
     return f"unverified:{cleaned}" if cleaned else "unverified:unknown"
 
 
-def require_batch_admin(
-    dry_run: bool = True,
-    x_batch_admin_key: str = Header(default="", alias="X-Batch-Admin-Key"),
-    s: Settings = Depends(get_settings),
-) -> None:
-    if dry_run:
-        return
-    if not s.batch_apply_enabled:
-        raise HTTPException(403, "batch apply is disabled")
-    configured = s.batch_apply_admin_api_key.strip()
-    if not configured or (
-        getattr(s, "environment", "production") != "simulation"
-        and configured.lower() in {"change-me", "changeme", "simulation-api-key"}
-    ):
-        raise HTTPException(503, "batch apply admin key is not safely configured")
-    if not secrets.compare_digest(x_batch_admin_key.encode(), configured.encode()):
-        raise HTTPException(403, "không có quyền duyệt batch")
-
-
-def require_reason_admin(
-    x_reason_admin_key: str = Header(default=""),
-    s: Settings = Depends(get_settings),
-) -> None:
-    """Protect reason-knowledge mutations with a separate admin credential."""
+def _reason_admin_check(s: Settings, supplied: str) -> int | None:
+    """None when ``supplied`` may change reason knowledge, else the HTTP status refusing it."""
     configured = s.reason_knowledge_admin_api_key.strip()
     # A separate key is opt-in for backwards compatibility with the existing
     # trusted service-to-service API key. Production deployments should set it.
@@ -294,10 +294,21 @@ def require_reason_admin(
         getattr(s, "environment", "production") != "simulation"
         and configured.lower() in {"change-me", "changeme", "simulation-api-key"}
     ):
-        if getattr(s, "environment", "production") == "simulation":
-            return
+        return None if getattr(s, "environment", "production") == "simulation" else 503
+    if not secrets.compare_digest(supplied.encode(), configured.encode()):
+        return 403
+    return None
+
+
+def require_reason_admin(
+    x_reason_admin_key: str = Header(default=""),
+    s: Settings = Depends(get_settings),
+) -> None:
+    """Protect reason-knowledge mutations with a separate admin credential."""
+    refused = _reason_admin_check(s, x_reason_admin_key)
+    if refused == 503:
         raise HTTPException(503, "reason knowledge admin key is not safely configured")
-    if not secrets.compare_digest(x_reason_admin_key.encode(), configured.encode()):
+    if refused == 403:
         raise HTTPException(403, "không có quyền quản trị dữ liệu lý do")
 
 
@@ -317,6 +328,12 @@ def _build_ai_reviewer(s: Settings):
     except (TypeError, ValueError):
         LOGGER.exception("AI review configuration is invalid")
         return MisconfiguredAIReviewer("AI_REVIEW_CONFIG_INVALID")
+
+
+def get_ai_review_feedback_store(s: Settings = Depends(get_settings)) -> AIReviewFeedbackStore:
+    if not hasattr(app.state, "ai_review_feedback_store"):
+        app.state.ai_review_feedback_store = AIReviewFeedbackStore(s.ai_review_feedback_path)
+    return app.state.ai_review_feedback_store
 
 
 def get_reason_knowledge_store(s: Settings = Depends(get_settings)) -> ReasonKnowledgeStore:
@@ -383,7 +400,10 @@ def get_service(s: Settings = Depends(get_settings)) -> ApprovalService:
             verify_tls=s.cyberark_verify_tls,
             host_header=s.cyberark_host_header,
         )
-        app.state.service = ApprovalService(cyberark, evaluator, AuditLog(s.audit_log_path))
+        app.state.service = ApprovalService(
+            cyberark, evaluator, AuditLog(s.audit_log_path),
+            reject_on_cyberark=s.cyberark_reject_enabled,
+        )
     return app.state.service
 
 
@@ -500,6 +520,24 @@ def _pending_out(r: AccessRequest) -> PendingOut:
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/capabilities", dependencies=[Depends(require_key)])
+def capabilities(
+    s: Settings = Depends(get_settings),
+    feedback_store: AIReviewFeedbackStore = Depends(get_ai_review_feedback_store),
+    x_reason_admin_key: str = Header(default="", alias="X-Reason-Admin-Key"),
+) -> dict[str, bool]:
+    """What the caller's server-side credentials can use now; changes nothing."""
+    return {
+        # Batch apply is removed; still sent as false for BFFs that require the field.
+        "batch_apply_enabled": False,
+        # Reading needs only the API key, but the tab is offered when its admin
+        # mutations would also be accepted for the credential the BFF holds.
+        "reason_knowledge_enabled": _reason_admin_check(s, x_reason_admin_key) is None,
+        "reject_enabled": s.cyberark_reject_enabled,
+        "ai_review_feedback_enabled": feedback_store.available,
+    }
 
 
 @app.exception_handler(Exception)
@@ -723,15 +761,26 @@ def decisions(
 @app.post(
     "/requests/process-pending",
     response_model=list[DecisionOut],
-    dependencies=[Depends(require_key), Depends(require_batch_admin)],
+    dependencies=[Depends(require_key)],
 )
 def process_pending(
     dry_run: bool = True,
     actor: str = Depends(actor_of),
     svc: ApprovalService = Depends(get_service),
 ):
+    """Đánh giá thử mọi request pending, không bao giờ gọi Confirm trên CyberArk.
+
+    Duyệt hàng loạt (``dry_run=false``) đã gỡ: trả 410. Duyệt thật từng request qua
+    ``POST /requests/{request_id}/human-decision`` kèm ``snapshot_fingerprint``.
+    """
+    if not dry_run:
+        raise HTTPException(
+            410,
+            "dry_run=false đã gỡ: duyệt từng request qua POST /requests/{request_id}/human-decision"
+            " kèm snapshot_fingerprint",
+        )
     try:
-        return [_out(d, a) for d, a in svc.process_all_pending(apply=not dry_run, actor=actor)]
+        return [_out(d, False) for d in svc.evaluate_all_pending(actor=actor)]
     except Exception as exc:
         LOGGER.exception("Pending request processing failed")
         raise HTTPException(502, f"không xử lý được danh sách pending: {type(exc).__name__}") from exc
@@ -803,6 +852,50 @@ def human_decision(
 
 
 @app.post(
+    "/requests/{request_id}/ai-review-feedback",
+    response_model=AIReviewFeedbackOut,
+    status_code=201,
+    dependencies=[Depends(require_key)],
+)
+def add_ai_review_feedback(
+    body: AIReviewFeedbackIn,
+    request_id: str = Path(min_length=1, max_length=200),
+    actor: str = Depends(actor_of),
+    store: AIReviewFeedbackStore = Depends(get_ai_review_feedback_store),
+):
+    """Record whether the AI Review was right; advisory data, never read by policy."""
+    try:
+        return store.add(
+            request_id=request_id,
+            snapshot_fingerprint=body.snapshot_fingerprint,
+            ai_verdict=body.ai_verdict,
+            feedback=body.feedback,
+            comment=body.comment,
+            actor=actor,
+        )
+    except DuplicateFeedback as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, "AI review feedback store unavailable") from exc
+
+
+@app.get("/ai-review-feedback", response_model=AIReviewFeedbackPage, dependencies=[Depends(require_key)])
+def list_ai_review_feedback(
+    request_id: str | None = Query(None, min_length=1, max_length=200),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    store: AIReviewFeedbackStore = Depends(get_ai_review_feedback_store),
+):
+    try:
+        items, total = store.list(limit, offset, request_id)
+    except RuntimeError as exc:
+        raise HTTPException(503, "AI review feedback store unavailable") from exc
+    return AIReviewFeedbackPage(total=total, items=items)
+
+
+@app.post(
     "/requests/{request_id}/evaluate",
     response_model=DecisionOut,
     dependencies=[Depends(require_key)],
@@ -813,10 +906,18 @@ def evaluate(
     actor: str = Depends(actor_of),
     svc: ApprovalService = Depends(get_service),
 ):
-    """dry_run=true (mặc định): chỉ đánh giá, không gọi approve trên CyberArk."""
+    """Chỉ đánh giá, không bao giờ gọi Confirm trên CyberArk.
+
+    ``dry_run=false`` (duyệt không kèm snapshot) đã gỡ: trả 410 và không ghi gì. Duyệt thật một
+    request đi qua ``/human-decision`` với ``snapshot_fingerprint`` mà người duyệt đã xem.
+    """
+    if not dry_run:
+        raise HTTPException(
+            410, "dry_run=false đã gỡ: dùng POST /requests/{request_id}/human-decision kèm snapshot_fingerprint"
+        )
     try:
-        d, applied = svc.process(request_id, apply=not dry_run, actor=actor)
+        d = svc.evaluate(request_id, actor=actor)
     except Exception as exc:
         LOGGER.exception("Request evaluation failed request_id=%s", request_id)
         raise HTTPException(502, f"không xử lý được request: {type(exc).__name__}") from exc
-    return _out(d, applied)
+    return _out(d, False)

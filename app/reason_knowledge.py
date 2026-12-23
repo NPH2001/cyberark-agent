@@ -6,11 +6,10 @@ import json
 import os
 import re
 import sqlite3
-import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
 from unicodedata import normalize
 from uuid import uuid4
 
@@ -133,7 +132,7 @@ class ReasonKnowledgeStore:
                       outcome: str = "success") -> None:
         self._audit_path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "event": event,
             "record_id": record_id,
             "category": category[:100],
@@ -159,7 +158,7 @@ class ReasonKnowledgeStore:
     @staticmethod
     def _parse_datetime(value: object) -> datetime:
         parsed = datetime.fromisoformat(str(value))
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
     @classmethod
     def _record(cls, raw: dict) -> ReasonKnowledge:
@@ -239,7 +238,7 @@ class ReasonKnowledgeStore:
 
     def create(self, reason_text: str, category: str, guidance: str, actor: str) -> ReasonKnowledge:
         reason_text, category, guidance = self._normalize_fields(reason_text, category, guidance)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         record = ReasonKnowledge(f"rk-{uuid4().hex}", reason_text, category, guidance, True, now, now)
         with self._locked(), self._connect() as db:
             duplicate = db.execute(
@@ -282,7 +281,7 @@ class ReasonKnowledgeStore:
             if duplicate:
                 raise ValueError("duplicate active reason knowledge")
             updated = ReasonKnowledge(current.id, text, cat, guide, next_enabled,
-                                     current.created_at, datetime.now(timezone.utc))
+                                     current.created_at, datetime.now(UTC))
             db.execute(
                 """UPDATE security_reason_knowledge SET reason_text=?, category=?, guidance=?,
                 enabled=?, updated_at=? WHERE id=?""",
@@ -301,7 +300,7 @@ class ReasonKnowledgeStore:
                 raise KeyError(record_id)
             current = self._row_record(row)
             if current.enabled:
-                updated_at = datetime.now(timezone.utc).isoformat()
+                updated_at = datetime.now(UTC).isoformat()
                 db.execute("UPDATE security_reason_knowledge SET enabled=0, updated_at=? WHERE id=?",
                            (updated_at, record_id))
                 db.commit()
@@ -337,7 +336,7 @@ class ReasonKnowledgeStore:
             reason_text=reason_text, predicted_category=normalized["predicted_category"],
             actual_category=normalized["actual_category"], feedback=feedback,
             comment=normalized["comment"], actor=_ACTOR_STRIP.sub("", actor)[:128] or "unknown",
-            created_at=datetime.now(timezone.utc),
+            created_at=datetime.now(UTC),
         )
         with self._locked(), self._connect() as db:
             db.execute(

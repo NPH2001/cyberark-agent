@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -37,12 +37,8 @@ class _DescriptionTextParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
-        if tag in {"td", "th"}:
-            if self.parts and not self.parts[-1].endswith(("\n", " | ")):
-                self.parts.append(" | ")
-        elif tag in self._BLOCK_TAGS:
-            if self.parts and not self.parts[-1].endswith("\n"):
-                self.parts.append("\n")
+        if tag in self._BLOCK_TAGS and self.parts and not self.parts[-1].endswith("\n"):
+            self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         self.parts.append(data)
@@ -58,7 +54,7 @@ def _description_text(value: object) -> str:
     parser.close()
     text = "".join(parser.parts)
     # Normalize indentation/blank lines from Word/ServiceDesk editor HTML.
-    lines = [re.sub(r"[ \\t]+", " ", line).strip() for line in text.splitlines()]
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line).strip()
 
 
@@ -90,9 +86,10 @@ class ITSupportClient:
         # Avoid the common configuration mistake where both the base URL and
         # path contain the ServiceDesk ``api`` prefix (``/api/api/...``).
         base_path = urlsplit(base_url).path.rstrip("/")
-        if base_path.endswith("/api"):
-            if self._change_path == "api" or self._change_path.startswith("api/"):
-                self._change_path = self._change_path[3:].lstrip("/")
+        if base_path.endswith("/api") and (
+            self._change_path == "api" or self._change_path.startswith("api/")
+        ):
+            self._change_path = self._change_path[3:].lstrip("/")
         self._auth_header = auth_header
         self._auth_scheme = auth_scheme
         headers = {"Accept": "application/vnd.manageengine.sdp.v3+json"}
@@ -110,10 +107,10 @@ class ITSupportClient:
         self._http.close()
 
     def _parse(self, value) -> datetime:
-        if isinstance(value, (int, float)):
+        if isinstance(value, int | float):
             # ServiceDesk Plus returns epoch milliseconds for Scheduled Start/End.
             seconds = value / 1000 if abs(value) >= 10_000_000_000 else value
-            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+            return datetime.fromtimestamp(seconds, tz=UTC)
         if not isinstance(value, str) or not value.strip():
             raise ValueError("ITSupport change timestamp is invalid")
         text = value.strip()
@@ -125,7 +122,7 @@ class ITSupportClient:
             numeric = None
         if numeric is not None:
             seconds = numeric / 1000 if abs(numeric) >= 10_000_000_000 else numeric
-            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+            return datetime.fromtimestamp(seconds, tz=UTC)
         text = text.replace("Z", "+00:00")
         dt = datetime.fromisoformat(text)
         return dt if dt.tzinfo else dt.replace(tzinfo=self._tz)
@@ -202,7 +199,7 @@ class ITSupportClient:
         def strings(value) -> tuple[str, ...]:
             if not isinstance(value, list):
                 return ()
-            return tuple(str(item) for item in value if isinstance(item, (str, int, float)))
+            return tuple(str(item) for item in value if isinstance(item, str | int | float))
 
         if isinstance(d.get("changes"), list):
             matches = [item for item in d["changes"] if isinstance(item, dict)]

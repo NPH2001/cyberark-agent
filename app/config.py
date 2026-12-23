@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-
 _SIMULATION_HOSTS = frozenset({"fake-cyberark", "fake-itsupport", "localhost", "127.0.0.1", "::1"})
 _PLACEHOLDER_API_KEYS = frozenset({"", "change-me", "changeme", "simulation-api-key"})
 
@@ -62,8 +61,10 @@ class Settings:
     # Separate credential for reason-knowledge mutations. The regular API key
     # remains sufficient for read/classify operations.
     reason_knowledge_admin_api_key: str = ""
-    batch_apply_enabled: bool = False
-    batch_apply_admin_api_key: str = ""
+    # A human rejection is sent to CyberArk (IncomingRequests/{id}/Reject) only when on;
+    # off keeps it in the local audit log. Turn on after a contract test with the PVWA.
+    cyberark_reject_enabled: bool = False
+    ai_review_feedback_path: str = "/data/ai_review_feedback.db"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -108,6 +109,8 @@ class Settings:
                 "REASON_KNOWLEDGE_AUDIT_PATH", "/data/reason_knowledge.audit.jsonl"
             ),
             reason_knowledge_admin_api_key=os.getenv("REASON_KNOWLEDGE_ADMIN_API_KEY", "").strip(),
-            batch_apply_enabled=_bool_env("BATCH_APPLY_ENABLED", False),
-            batch_apply_admin_api_key=os.getenv("BATCH_APPLY_ADMIN_API_KEY", "").strip(),
+            cyberark_reject_enabled=_bool_env("CYBERARK_REJECT_ENABLED", False),
+            ai_review_feedback_path=os.getenv(
+                "AI_REVIEW_FEEDBACK_PATH", "/data/ai_review_feedback.db"
+            ),
         )

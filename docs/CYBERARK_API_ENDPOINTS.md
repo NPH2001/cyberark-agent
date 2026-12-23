@@ -177,7 +177,9 @@ X-Actor: sec.op
 | Tham số | Mặc định | Ý nghĩa |
 |---|---:|---|
 | `request_id` | bắt buộc | ID request trên CyberArk |
-| `dry_run` | `true` | `true`: chỉ đánh giá; `false`: cho phép approve nếu đạt |
+| `dry_run` | `true` | Chỉ nhận `true`. `false` (duyệt không kèm snapshot) **đã gỡ**: trả `410 Gone`, không đánh giá, không ghi audit, không gọi Confirm |
+
+Duyệt thật một request: `GET /requests/{id}/review` lấy `snapshot_fingerprint`, rồi `POST /requests/{id}/human-decision` với `action=APPROVE` và fingerprint đó (mục human decision). Không có duyệt hàng loạt (mục 2.6).
 
 **Luồng xử lý:**
 
@@ -186,8 +188,7 @@ X-Actor: sec.op
 3. Kiểm tra lý do truy cập.
 4. Nếu lý do có Change Request, kiểm tra trạng thái và cửa sổ thời gian của CR từ ITSupport.
 5. Trả về `APPROVE` hoặc `ESCALATE`.
-6. Chỉ khi `dry_run=false` **và** kết quả là `APPROVE`, backend mới gọi API Confirm của CyberArk.
-7. Ghi kết quả vào audit log.
+6. Ghi kết quả vào audit log. Endpoint này không gọi Confirm.
 
 **Response `200`:**
 
@@ -227,7 +228,7 @@ Khi không đạt điều kiện, ví dụ:
 }
 ```
 
-**Khuyến nghị vận hành:** luôn chạy `dry_run=true` để kiểm tra trước; chỉ dùng `dry_run=false` sau khi đã xác nhận kết quả và policy.
+**Khuyến nghị vận hành:** dùng endpoint này để kiểm tra thử; quyết định thật luôn qua `/human-decision` để gắn với snapshot người duyệt đã xem.
 
 ---
 
@@ -243,23 +244,16 @@ X-Actor: sec.op
 
 | Tham số | Mặc định | Ý nghĩa |
 |---|---:|---|
-| `dry_run` | `true` | `true`: chỉ đánh giá; `false`: approve các request đạt |
+| `dry_run` | `true` | Chỉ nhận `true`. `false` (duyệt hàng loạt) **đã gỡ**: trả `410 Gone`, không đánh giá, không ghi audit, không gọi Confirm |
 
-Khi `dry_run=false`, ngoài `X-API-Key` còn bắt buộc header server-side:
-
-```http
-X-Batch-Admin-Key: <BATCH_APPLY_ADMIN_API_KEY>
-```
-
-Request bị từ chối với `403` nếu batch apply đang tắt hoặc credential sai; trả `503` nếu feature flag bật nhưng credential production chưa được cấu hình an toàn. Batch dry-run không cần header này.
+`BATCH_APPLY_ENABLED`, `BATCH_APPLY_ADMIN_API_KEY` và header `X-Batch-Admin-Key` không còn tác dụng.
 
 **Chức năng:** lấy toàn bộ request pending hiện tại từ CyberArk và thực hiện cùng một luồng đánh giá như endpoint `/requests/{request_id}/evaluate`.
 
 - Kết quả trả về là một mảng `DecisionOut`.
-- Request không đạt sẽ có `outcome=ESCALATE` và không bị approve.
-- Request đạt chỉ được approve khi `dry_run=false`.
+- Không request nào được approve: request đạt có `outcome=APPROVE`, `applied=false`; người duyệt duyệt từng request qua `/human-decision`.
 - Mỗi quyết định được ghi audit log.
-- Nếu một request trong batch lỗi sau khi các request trước đã xử lý, response vẫn trả kết quả cho từng request; lỗi được biểu diễn bằng `status=PROCESSING_FAILED` và `code=PROCESSING_ERROR` thay vì che mất partial success.
+- Nếu một request trong batch lỗi, response vẫn trả kết quả cho từng request; lỗi được biểu diễn bằng `status=PROCESSING_FAILED` và `code=PROCESSING_ERROR`.
 
 **Response `200`:**
 
@@ -287,7 +281,7 @@ X-API-Key: <API_KEY>
 X-Actor: sec.op
 ```
 
-Dùng sau khi `/Confirm` timeout/5xx. Endpoint chỉ đọc trạng thái hiện tại từ CyberArk, không gọi approve. Nếu trạng thái là `Confirmed`/`Approved`, audit được đánh dấu đã áp dụng; nếu `Rejected`/`Expired`/`Cancelled`, đánh dấu chưa áp dụng; nếu vẫn `Pending`, giữ `APPROVAL_UNCERTAIN` và không cho retry tự động.
+Dùng sau khi `/Confirm` timeout/5xx. Endpoint chỉ đọc trạng thái hiện tại từ CyberArk, không gọi approve. Nếu trạng thái là `Confirmed`/`Approved`, audit được đánh dấu đã áp dụng; nếu `Rejected`/`Expired`/`Cancelled`, đánh dấu chưa áp dụng; nếu vẫn `Pending`, giữ trạng thái chưa xác định và không cho duyệt lại. Vẫn đọc được audit cũ do luồng tự động duyệt (đã gỡ) ghi: `approval_started`/`approval_uncertain` được đối soát như `human_approval_*`.
 
 ### 2.8. Quản lý lý do chuẩn cho AI
 
@@ -411,11 +405,27 @@ Authorization: <PVWA_TOKEN>
 Content-Type: application/json
 
 {
-  "reason": "Auto-approved: đạt kiểm tra điều kiện, lý do và CR"
+  "reason": "Human-approved: reviewer decision recorded"
 }
 ```
 
-**Điều kiện gọi:** chỉ gọi khi endpoint Agent nhận `dry_run=false` và evaluator trả về `APPROVE`.
+**Điều kiện gọi:** chỉ gọi khi người duyệt gửi `APPROVE` qua `/human-decision` (snapshot còn khớp, policy vẫn đạt khi kiểm lại). Không endpoint nào khác gọi Confirm.
+
+### 3.5. Reject một request (tùy chọn, `CYBERARK_REJECT_ENABLED=true`)
+
+```http
+POST {CYBERARK_BASE_URL}/PasswordVault/API/IncomingRequests/{request_id}/Reject
+Authorization: <PVWA_TOKEN>
+Content-Type: application/json
+
+{
+  "reason": "Rejected by reviewer: <lý do người duyệt nhập>"
+}
+```
+
+**Điều kiện gọi:** chỉ khi người duyệt gửi `REJECT` qua `POST /requests/{id}/human-decision`, snapshot còn khớp, request vẫn `Pending` và không có thao tác duyệt/từ chối nào đang treo. Body giả định giống Confirm (`reason`); **cần xác minh trên phiên bản PVWA thật trước khi bật**. Tắt (mặc định): từ chối chỉ ghi nhật ký nội bộ (`HUMAN_REJECTED`).
+
+Audit: `human_rejection_started` → `human_rejection_applied` (status `REJECTED`) hoặc `human_rejection_uncertain` (status `HUMAN_REJECTION_UNCERTAIN`, không retry). `/reconcile` chỉ đọc CyberArk: `Rejected` → `REJECTED`; `Confirmed/Approved/Expired/Cancelled` → `NOT_APPLIED`; vẫn `Pending` → giữ `HUMAN_REJECTION_UNCERTAIN`. Trong lúc từ chối đang treo, mọi lệnh duyệt bị chặn.
 
 ---
 
@@ -451,13 +461,16 @@ curl -s -X POST \
   "$AGENT_URL/requests/123/evaluate?dry_run=true"
 ```
 
-Approve thật sau khi đã kiểm tra kết quả dry-run:
+Approve thật sau khi đã xem snapshot (thay cho `evaluate?dry_run=false` đã gỡ):
 
 ```bash
+FP=$(curl -s -H "X-API-Key: $API_KEY" "$AGENT_URL/requests/123/review" | jq -r .snapshot_fingerprint)
 curl -s -X POST \
   -H "X-API-Key: $API_KEY" \
   -H "X-Actor: sec.op" \
-  "$AGENT_URL/requests/123/evaluate?dry_run=false"
+  -H "Content-Type: application/json" \
+  -d "{\"action\":\"APPROVE\",\"snapshot_fingerprint\":\"$FP\",\"comment\":\"Đã kiểm tra\"}" \
+  "$AGENT_URL/requests/123/human-decision"
 ```
 
 Đọc audit log có phân trang:
@@ -490,8 +503,6 @@ curl -s \
 | `EXCLUDED_SAFES` | Danh sách Safe không được auto-approve |
 | `APPROVED_CR_STATUSES` | Các trạng thái CR được chấp nhận |
 | `AUDIT_LOG_PATH` | Đường dẫn audit log, mặc định `/data/audit.jsonl` |
-| `BATCH_APPLY_ENABLED` | Bật batch apply; mặc định `false`, chỉ bật sau khi rollout được phê duyệt |
-| `BATCH_APPLY_ADMIN_API_KEY` | Credential server-side riêng cho batch apply; production không được là placeholder |
 
 ## 6. Mã trạng thái tổng quát
 

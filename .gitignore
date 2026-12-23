@@ -1,0 +1,14 @@
+# Python bytecode and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Local configuration with real credentials. Keep the templates:
+# .env.example (placeholders) and .env.simulation (fake simulator values only).
+.env
+script_test_he_thong/.env
+
+# Runtime data (audit log, reason knowledge store)
+data/

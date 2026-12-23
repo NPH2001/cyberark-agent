@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 import httpx
@@ -7,12 +7,11 @@ import pytest
 from app.ai_review import LiteLLMAIReviewer, MisconfiguredAIReviewer
 from app.models import AccessRequest, CheckResult, ReasonKnowledge
 
-
 REQUEST = AccessRequest(
     "req-1", "alice", "App_Safe", "svc_app",
     "restart service nginx do lỗi timeout port 443 để xử lý sự cố",
-    datetime(2026, 1, 1, 8, tzinfo=timezone.utc),
-    datetime(2026, 1, 1, 9, tzinfo=timezone.utc),
+    datetime(2026, 1, 1, 8, tzinfo=UTC),
+    datetime(2026, 1, 1, 9, tzinfo=UTC),
     "Pending",
 )
 CHECKS = [
@@ -22,7 +21,7 @@ CHECKS = [
 
 
 def test_ai_review_explains_each_check_and_keeps_policy_result_authoritative():
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {
         "choices": [{"message": {"content": '{"verdict":"meets_requirements",'
             '"summary":"x","recommendation":"y","items":['
@@ -81,7 +80,7 @@ def test_ai_review_normalizes_v1_and_full_endpoint_urls():
 
 
 def test_ai_review_retries_transient_failure_then_succeeds():
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {
         "choices": [{"message": {"content": '{"verdict":"meets_requirements",'
             '"summary":"x","recommendation":"y","items":['
@@ -100,7 +99,7 @@ def test_ai_review_retries_transient_failure_then_succeeds():
 
 
 def test_ai_review_retries_when_gateway_disconnects_before_response():
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {
         "choices": [{"message": {"content": '{"verdict":"meets_requirements",'
             '"summary":"x","recommendation":"y","items":['
@@ -124,7 +123,7 @@ def test_ai_review_accepts_content_parts_and_fenced_json():
             '"recommendation":"y","items":[{"check_name":"eligibility",'
             '"assessment":"pass","explanation":"đủ"},{"check_name":"reason",'
             '"assessment":"pass","explanation":"đủ"}]}\n```')
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {"choices": [{"message": {"content": [
         {"type": "text", "text": text},
     ]}}]}
@@ -137,7 +136,7 @@ def test_ai_review_accepts_content_parts_and_fenced_json():
 
 
 def test_ai_review_rejects_truncated_response():
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {"choices": [{
         "finish_reason": "length", "message": {"content": "{}"},
     }]}
@@ -155,7 +154,7 @@ def test_ai_review_rejects_duplicate_check_items():
     text += '{"check_name":"eligibility","assessment":"pass","explanation":"đủ"},'
     text += '{"check_name":"eligibility","assessment":"pass","explanation":"lặp"},'
     text += '{"check_name":"reason","assessment":"pass","explanation":"thiếu thao tác"}]}'
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {"choices": [{"message": {"content": text}}]}
     response.raise_for_status.return_value = None
 

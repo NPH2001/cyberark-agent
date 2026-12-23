@@ -1,4 +1,4 @@
-from datetime import timezone
+from datetime import UTC
 
 from app.reason_knowledge import ReasonKnowledgeStore
 
@@ -13,7 +13,7 @@ def test_reason_knowledge_crud_and_soft_delete(tmp_path):
     )
     assert created.enabled
     assert store.list_active()[0].id == created.id
-    assert store.list_active()[0].created_at.tzinfo == timezone.utc
+    assert store.list_active()[0].created_at.tzinfo == UTC
 
     updated = store.update(created.id, category="maintenance", actor="operator-2")
     assert updated.category == "maintenance"

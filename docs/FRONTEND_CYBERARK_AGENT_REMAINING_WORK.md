@@ -1,5 +1,7 @@
 # Công việc frontend/BFF còn lại cho CyberArk Agent
 
+> **Cập nhật 22/12/2026:** Các mục A–G bên dưới đã được triển khai và kiểm thử trên checkout `../itsm-agent` (nhánh `feature/cyberark-frontend`), không phải nested repo `itsm-agent/`. Tên file thực tế là `frontend/src/components/ReasonKnowledge.tsx` và `frontend/src/reasonKnowledgeApi.ts`. Route Reason Knowledge của BFF nằm ở `backend/src/itsm_agent/api/security_reasons.py`, contract ở `backend/src/itsm_agent/security/contracts.py`. Trạng thái từng mục, kết quả test/E2E/benchmark và phần còn tồn đọng: xem `.omx/plans/cyberark-frontend-verification.md`. Nội dung bên dưới được giữ lại làm đặc tả gốc.
+
 > Phạm vi: tài liệu backlog tích hợp cho nested repo `/home/adminapp/cyberark-agent/itsm-agent/`.
 > Đợt thay đổi backend root không sửa các file trong nested repo này.
 
@@ -9,18 +11,17 @@ Backend root `/home/adminapp/cyberark-agent/` đã cung cấp các route sau v�
 
 - `GET /requests/pending`
 - `GET /decisions?limit=&offset=`
-- `POST /requests/{request_id}/evaluate?dry_run=true|false`
+- `POST /requests/{request_id}/evaluate` (chỉ dry-run; `dry_run=false` đã gỡ, trả 410)
 - `GET /requests/{request_id}/review`
 - `POST /requests/{request_id}/reconcile`
-- `POST /requests/process-pending?dry_run=true|false`
+- `POST /requests/process-pending` (chỉ dry-run; `dry_run=false` đã gỡ, trả 410)
 - `GET|POST|PATCH|DELETE /reason-knowledge...`
 - `POST|GET /reason-knowledge/feedback...`
 
 Lưu ý:
 
 - `GET /requests/{request_id}/review` thực tế là `GET`, không phải `POST`.
-- Batch apply (`dry_run=false`) cần feature flag backend bật và header server-side `X-Batch-Admin-Key`; không đưa header/key này xuống browser.
-- Batch dry-run không cần batch-admin key.
+- Không còn batch apply: `X-Batch-Admin-Key` và `BATCH_APPLY_*` không còn tác dụng; `/capabilities` luôn trả `batch_apply_enabled=false`.
 - Public rich request fields dùng `full_name` và `policy`.
 - `itsupport.change_request.approvals` được normalize thành `string[]` để UI không render object thành `[object Object]`.
 - Feedback history chỉ trả các field allowlist; không phụ thuộc field audit nội bộ `event`.
@@ -82,15 +83,9 @@ Yêu cầu:
 - Giới hạn request ID như route hiện tại, không cho path traversal hoặc query injection.
 - Review response phải giữ các nhóm `request`, `itsupport`, `checks`, `reasons`, `outcome`, `applied`, `status`, `evaluated_at`, `snapshot_fingerprint`, `ai_review`.
 
-### A3. Batch apply
+### A3. Batch apply (đã gỡ 22/12/2026)
 
-Giữ BFF guard hiện tại:
-
-- Chỉ admin mới được thấy/thực hiện batch apply.
-- Chỉ bật nút khi backend trả `batch_apply_enabled=true`.
-- BFF phải gửi batch-admin credential server-side khi gọi root backend.
-- Không lấy batch-admin credential từ request body, query string hoặc browser storage.
-- Khi flag tắt, trả `403` và UI phải giữ nút dormant.
+Đã gỡ ở cả root (`process-pending?dry_run=false` trả 410), BFF (route `POST /api/security/process-pending/approve`, cấu hình `ITSM_AGENT_CYBERARK_BATCH_APPLY_ENABLED`/`ITSM_AGENT_CYBERARK_BATCH_ADMIN_KEY`) và frontend (nút "Duyệt thật tất cả"). Chỉ còn "Đánh giá thử tất cả".
 
 ## B. Frontend API adapter
 

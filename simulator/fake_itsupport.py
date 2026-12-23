@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, Header, HTTPException
 
 app = FastAPI(title="Fake ITSupport")
 
-_now = datetime.now(timezone.utc).replace(microsecond=0)
+_now = datetime.now(UTC).replace(microsecond=0)
 _changes: dict[str, dict[str, Any]] = {
     "123456": {
         "id": "123456",

@@ -18,10 +18,8 @@ Luồng: `eligibility` (Pending, request còn hiệu lực không quá 24 giờ,
       -H "X-API-Key: $API_KEY" -H "X-Actor: reviewer" \
       -H "Content-Type: application/json" \
       -d '{"action":"APPROVE","snapshot_fingerprint":"<64-hex>","comment":"Đã kiểm tra"}'
-    # Batch apply is disabled by default; when explicitly enabled it also needs
-    # a separate server-side X-Batch-Admin-Key (never expose this to browsers).
-    curl -X POST "localhost:8000/requests/process-pending?dry_run=false" \
-      -H "X-API-Key: $API_KEY" -H "X-Batch-Admin-Key: $BATCH_APPLY_ADMIN_API_KEY"
+    # Đánh giá thử mọi request pending (dry_run=false đã gỡ: trả 410, không có duyệt hàng loạt):
+    curl -X POST "localhost:8000/requests/process-pending" -H "X-API-Key: $API_KEY"
     # Nếu Confirm timeout/5xx, không retry apply; đối soát thủ công:
     curl -X POST "localhost:8000/requests/123/reconcile" -H "X-API-Key: $API_KEY"
 
@@ -43,15 +41,21 @@ Cài quality gates local:
 ## Test
 
     pip install -r requirements-dev.txt && pytest
+    ruff check app tests simulator
+
+Kiểm thử trình duyệt xuyên suốt (Browser → ITSM frontend → BFF → agent → fake PVWA/ITSupport) và benchmark: xem [e2e/README.md](e2e/README.md). Bộ này không nằm trong `pytest` mặc định.
 
 ## Lưu ý
+- BFF đọc `GET /capabilities` bằng API key server-side. `batch_apply_enabled` luôn là `false` (duyệt hàng loạt đã gỡ; trường giữ lại cho BFF cũ). `reason_knowledge_enabled` chỉ bật khi thao tác ghi Dữ liệu lý do sẽ được chấp nhận với `X-Reason-Admin-Key` mà BFF gửi (production: `REASON_KNOWLEDGE_ADMIN_API_KEY` an toàn và khớp; simulation không cấu hình khóa thì luôn bật). BFF vẫn kiểm tra quyền của người dùng và cấu hình riêng trước mỗi thao tác.
+- `/capabilities` còn trả `reject_enabled` (theo `CYBERARK_REJECT_ENABLED`: từ chối có gọi Reject trên CyberArk hay chỉ ghi nhật ký nội bộ) và `ai_review_feedback_enabled` (kho feedback SQLite `AI_REVIEW_FEEDBACK_PATH` dùng được). Contract Reject xem `docs/CYBERARK_API_ENDPOINTS.md` mục 3.5, cần xác minh trên PVWA thật trước khi bật.
+- Feedback AI Review: `POST /requests/{id}/ai-review-feedback` (`snapshot_fingerprint`, `ai_verdict`, `feedback=correct|incorrect`, `comment` bắt buộc khi `incorrect`; trùng người + snapshot → 409) và `GET /ai-review-feedback?request_id=&limit=&offset=`. Dữ liệu chỉ để tinh chỉnh AI, policy không đọc.
 - Khi bật `CYBERARK_VERIFY_TLS=true`, `CYBERARK_BASE_URL` phải dùng hostname có trong chứng thư TLS (ví dụ `https://pas2.abbank.vn`). `CYBERARK_HOST_HEADER` chỉ hỗ trợ định tuyến virtual host, không thay đổi TLS SNI; không dùng URL IP trừ khi chứng thư có IP SAN hoặc đã có cơ chế transport phù hợp.
 - Adapter ITSupport hỗ trợ response JSON có envelope và cấu hình endpoint/header qua `ITSUPPORT_CHANGE_PATH`, `ITSUPPORT_AUTH_HEADER`, `ITSUPPORT_AUTH_SCHEME`. Nếu `ITSUPPORT_BASE_URL` đã có `/api`, không lặp `api/` trong path (adapter tự chuẩn hóa trường hợp này). Cần điền đúng contract API thật trước khi bật approve.
 - Phân tích policy vẫn dùng luật xác định (`app/checks/`); AI chỉ giải thích request đạt/sai ở từng check, không được thay đổi kết quả `APPROVE/ESCALATE`.
 - AI review mặc định tắt (`AI_REVIEW_ENABLED=false`); chỉ bật sau khi gateway được phê duyệt về phân loại dữ liệu. Endpoint phải là HTTPS và host nằm trong `AI_REVIEW_TRUSTED_HOSTS`; lỗi hoặc timeout AI không làm request được approve.
-- `X-Actor` chỉ là nhãn chưa xác thực (`unverified:*`), không phải bằng chứng danh tính; production cần tích hợp identity provider/JWT hoặc mTLS. Human decision hiện chỉ là lớp audit cục bộ cho REJECT vì repository chưa có contract Reject/Cancel của CyberArk.
+- `X-Actor` chỉ là nhãn chưa xác thực (`unverified:*`), không phải bằng chứng danh tính; production cần tích hợp identity provider/JWT hoặc mTLS. REJECT chỉ ghi audit cục bộ, trừ khi bật `CYBERARK_REJECT_ENABLED` (khi đó gọi Reject trên CyberArk).
 - Audit dùng lock liên process và ghi bền vững trước/sau side effect; nếu audit hỏng hoặc bị corrupt, hệ thống từ chối tiếp tục approve.
 - Response `/requests/{id}/review`, `/requests/{id}/evaluate` và process-pending có trường `ai_review` gồm `summary`, `verdict`, `recommendation` và đánh giá từng check.
 - Tab dữ liệu lý do dùng các endpoint `/api/security/reason-knowledge` (root service vẫn giữ alias `/reason-knowledge`): admin có thể thêm/sửa/tắt lý do chuẩn; chỉ record `enabled=true` được đưa vào prompt mỗi lần AI review. Dữ liệu chỉ là tham khảo, không thay thế policy engine và không tự thay đổi `APPROVE/ESCALATE`. Bản ghi được lưu trong SQLite tại `REASON_KNOWLEDGE_PATH`, cập nhật có audit riêng tại `REASON_KNOWLEDGE_AUDIT_PATH`; mutation production yêu cầu `X-Reason-Admin-Key` tương ứng `REASON_KNOWLEDGE_ADMIN_API_KEY`. Feedback `incorrect` phải có category thực tế hoặc comment; nullable fields dùng `null`.
-- Batch apply (`POST /requests/process-pending?dry_run=false`) mặc định bị tắt bởi `BATCH_APPLY_ENABLED=false`; khi bật phải dùng credential riêng `BATCH_APPLY_ADMIN_API_KEY` qua header server-side `X-Batch-Admin-Key`. Batch dry-run vẫn dùng `dry_run=true`; không đưa batch-admin key xuống browser.
+- Duyệt thật chỉ qua `POST /requests/{id}/human-decision` kèm `snapshot_fingerprint`, từng request một. `evaluate?dry_run=false` và `process-pending?dry_run=false` đã gỡ (trả `410 Gone`); `BATCH_APPLY_ENABLED`, `BATCH_APPLY_ADMIN_API_KEY` và header `X-Batch-Admin-Key` không còn tác dụng, có thể xóa khỏi cấu hình.
 - Audit log JSONL production nằm ở `data/audit.jsonl` trên host và được mount vào `/data/audit.jsonl`; trước khi chạy compose cần bảo đảm thư mục `data/` writable bởi UID/GID của user chạy container (hoặc dùng named volume). Simulation dùng named volume riêng; xem [docs/SIMULATION.md](docs/SIMULATION.md) để reset volume.

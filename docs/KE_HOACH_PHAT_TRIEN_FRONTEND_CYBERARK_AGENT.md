@@ -1,5 +1,7 @@
 # Kế hoạch phát triển Frontend cho CyberArk AI Approver
 
+> Cập nhật 22/12/2026: `POST /requests/{id}/evaluate?dry_run=false` ở root và `POST /api/security/requests/{id}/approve` ở BFF đã gỡ. Các bước "gọi `dry_run=false`" trong kế hoạch này được thay bằng `GET …/review` + `POST …/human-decision` kèm `snapshot_fingerprint`. Batch apply (`process-pending?dry_run=false`, nút "Duyệt thật tất cả") cũng đã gỡ ở root, BFF và frontend: các mục batch apply bên dưới không còn áp dụng, chỉ giữ batch dry-run.
+
 - **Phiên bản:** 0.3
 - **Ngày cập nhật:** 2026-12-18
 - **Phạm vi:** Frontend tích hợp vào hệ thống frontend hiện hữu

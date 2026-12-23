@@ -1,8 +1,10 @@
 import ipaddress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
+
+from app.models import AccessRequest
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -12,8 +14,6 @@ def _normalize_base_url(base_url: str) -> str:
     if path.lower() == "/passwordvault" or path.lower().startswith("/passwordvault/"):
         parsed = parsed._replace(path="", query="", fragment="")
     return urlunsplit(parsed).rstrip("/")
-
-from app.models import AccessRequest
 
 
 class CyberArkClient:
@@ -89,7 +89,7 @@ class CyberArkClient:
         def ts(v) -> datetime:
             if v is None:
                 raise ValueError("CyberArk request is missing an access timestamp")
-            return datetime.fromtimestamp(int(v), tz=timezone.utc)
+            return datetime.fromtimestamp(int(v), tz=UTC)
 
         account_details = d.get("AccountDetails") or {}
         properties = account_details.get("Properties") or {}
@@ -140,6 +140,16 @@ class CyberArkClient:
         r = self._request_with_refresh(
             "POST",
             f"/PasswordVault/API/IncomingRequests/{safe_id}/Confirm",
+            json={"reason": comment},
+        )
+        r.raise_for_status()
+
+    def reject(self, request_id: str, comment: str) -> None:
+        """Reject an incoming request (same body shape as Confirm; verify on the PVWA)."""
+        safe_id = quote(request_id, safe="")
+        r = self._request_with_refresh(
+            "POST",
+            f"/PasswordVault/API/IncomingRequests/{safe_id}/Reject",
             json={"reason": comment},
         )
         r.raise_for_status()

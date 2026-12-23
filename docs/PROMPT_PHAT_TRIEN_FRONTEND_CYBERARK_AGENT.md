@@ -29,6 +29,8 @@ POST /api/security/process-pending/evaluate
 POST /api/security/process-pending/approve
 ```
 
+> Cập nhật 22/12/2026: route `POST /api/security/requests/{request_id}/approve` (duyệt không kèm snapshot) đã được gỡ theo yêu cầu. Duyệt thật một yêu cầu chỉ qua `POST /api/security/requests/{request_id}/human-decision` kèm `snapshot_fingerprint`. `POST /api/security/process-pending/approve` (duyệt hàng loạt) cũng đã gỡ; chỉ còn `process-pending/evaluate` (dry-run).
+
 Backend hiện chưa có các API sau:
 
 ```text

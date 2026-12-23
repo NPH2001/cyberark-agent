@@ -7,6 +7,10 @@ exclude = [".venv", "data", "task", "task-archive-2026-12-10"]
 select = ["E", "F", "I", "B", "SIM", "UP"]
 ignore = ["E501"]
 
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies and parameters with these calls in default arguments.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query", "fastapi.Path"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
