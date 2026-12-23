@@ -8,7 +8,7 @@ Chromium → ITSM frontend (vite preview của bản build production, :14173)
         → Fake PVWA (:18100) + Fake ITSupport (:18200)
 ```
 
-`stack.py` tạo API key, batch/reason admin key, token và mật khẩu ngẫu nhiên cho mỗi lần chạy. Agent chạy với `ENVIRONMENT=simulation`, nên từ chối mọi host ngoài allowlist của simulator. AI Review tắt, nên không gọi AI Gateway. BFF dùng `create_app()` thật nhưng không chạy scheduler, MCP hay SDP. `fake_cyberark_e2e.py` bổ sung các điều khiển chỉ dành cho test dưới `/sim/e2e/*`: seed request, đổi request ngoài luồng, trì hoãn Confirm.
+`stack.py` tạo API key, batch/reason admin key, token và mật khẩu ngẫu nhiên cho mỗi lần chạy. Agent chạy với `ENVIRONMENT=simulation`, nên từ chối mọi host ngoài allowlist của simulator. AI Review tắt, nên không gọi AI Gateway. Agent được nạp qua `e2e/agent_app.py`: vẫn là `app.main:app`, chỉ thay bộ phân loại lý do bằng bản giả đọc kịch bản từ `classifier.json` trong workdir (`stack.script_classifier(...)`). Không có file thì trả `disabled`, giống khi tắt AI. BFF dùng `create_app()` thật nhưng không chạy scheduler, MCP hay SDP. `fake_cyberark_e2e.py` bổ sung các điều khiển chỉ dành cho test dưới `/sim/e2e/*`: seed request, đổi request ngoài luồng, trì hoãn Confirm.
 
 ## Chuẩn bị
 
@@ -33,7 +33,7 @@ Biến môi trường:
 ## Chạy
 
 ```bash
-python -m pytest e2e -p no:cacheprovider          # 13 kịch bản
+python -m pytest e2e -p no:cacheprovider          # 22 kịch bản
 python e2e/stack.py                               # chỉ dựng stack để thử bằng tay
 python e2e/bench.py --baseline-dist <frontend cũ đã build> --runs 30 --out bench.json
 ```

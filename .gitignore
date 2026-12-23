@@ -12,3 +12,6 @@ script_test_he_thong/.env
 
 # Runtime data (audit log, reason knowledge store)
 data/
+
+# Reports of evaluation/eval_reasons.py (may hold real, masked reasons)
+evaluation/results/
