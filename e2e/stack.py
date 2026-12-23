@@ -160,6 +160,8 @@ def start(workdir: Path | None = None, *, build: bool = True) -> Stack:
         "AI_REVIEW_ENABLED": "false",
         "CYBERARK_REJECT_ENABLED": "true",
         "AI_REVIEW_FEEDBACK_PATH": str(workdir / "ai-feedback.db"),
+        "AUTO_REVIEW_DB_PATH": str(workdir / "auto-review.db"),
+        "AUTO_REVIEW_INTERVAL_SECONDS": "10",
         "E2E_CLASSIFIER_FILE": str(workdir / "classifier.json"),
     }
     if build:

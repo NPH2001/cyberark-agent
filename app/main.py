@@ -3,8 +3,11 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, root_validator, validator
@@ -14,6 +17,15 @@ from app.adapters.itsupport import ITSupportClient
 from app.ai_review import AIReviewer, DisabledAIReviewer, LiteLLMAIReviewer, MisconfiguredAIReviewer
 from app.ai_review_feedback import AIReviewFeedbackStore, DuplicateFeedback
 from app.audit import AuditLog
+from app.auto_review import (
+    AUTO_ACTOR,
+    MAX_COMMENTS_PER_REQUEST,
+    STATES,
+    AutoReviewConfig,
+    AutoReviewer,
+    AutoReviewStore,
+    CommentLimitReached,
+)
 from app.config import Settings
 from app.evaluator import Evaluator
 from app.models import (
@@ -29,7 +41,20 @@ from app.service import ApprovalService
 
 LOGGER = logging.getLogger(__name__)
 
-app = FastAPI(title="CyberArk AI Approver", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    start_auto_review()
+    try:
+        yield
+    finally:
+        stop_auto_review()
+
+
+app = FastAPI(
+    title="CyberArk AI Approver", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+)
 
 _ACTOR_STRIP = re.compile(r"[^A-Za-z0-9._@-]")
 
@@ -261,6 +286,61 @@ class DecisionsPage(BaseModel):
     items: list[dict]
 
 
+class AutoReviewToggleIn(BaseModel):
+    enabled: bool
+
+
+class AutoReviewItemOut(BaseModel):
+    request_id: str
+    requester: str
+    full_name: str = ""
+    safe: str
+    account: str
+    reason: str
+    start_at: str
+    end_at: str
+    state: str
+    attempts: int
+    next_attempt_at: str
+    first_seen_at: str
+    updated_at: str
+    evaluated_at: str | None = None
+    outcome: str | None = None
+    status: str | None = None
+    snapshot_fingerprint: str | None = None
+    reasons: list[str] = []
+    ai_status: str | None = None
+    ai_verdict: str | None = None
+    ai_summary: str | None = None
+    ai_recommendation: str | None = None
+    error_code: str | None = None
+    comment_count: int = 0
+
+
+class AutoReviewPage(BaseModel):
+    total: int
+    items: list[AutoReviewItemOut]
+
+
+class ReviewCommentIn(BaseModel):
+    comment: str = Field(min_length=1, max_length=1000)
+    snapshot_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class ReviewCommentOut(BaseModel):
+    id: str
+    request_id: str
+    snapshot_fingerprint: str | None = None
+    comment: str
+    actor: str
+    created_at: str
+
+
+class ReviewCommentPage(BaseModel):
+    total: int
+    items: list[ReviewCommentOut]
+
+
 def get_settings() -> Settings:
     if not hasattr(app.state, "settings"):
         app.state.settings = Settings.from_env()
@@ -407,6 +487,78 @@ def get_service(s: Settings = Depends(get_settings)) -> ApprovalService:
     return app.state.service
 
 
+def get_auto_review_store(s: Settings = Depends(get_settings)) -> AutoReviewStore:
+    if not hasattr(app.state, "auto_review_store"):
+        app.state.auto_review_store = AutoReviewStore(s.auto_review_db_path)
+    return app.state.auto_review_store
+
+
+def _auto_review_config(s: Settings) -> AutoReviewConfig:
+    return AutoReviewConfig(
+        interval_seconds=s.auto_review_interval_seconds,
+        concurrency=s.auto_review_concurrency,
+        max_per_cycle=s.auto_review_max_per_cycle,
+        max_attempts=s.auto_review_max_attempts,
+        retry_base_seconds=s.auto_review_retry_base_seconds,
+        result_ttl_seconds=s.auto_review_result_ttl_seconds,
+        retention_days=s.auto_review_retention_days,
+    )
+
+
+def _auto_review_config_error(s: Settings) -> str | None:
+    """Vì sao cấu hình auto review không dùng được, hoặc None."""
+    try:
+        _auto_review_config(s)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def get_auto_reviewer(
+    s: Settings = Depends(get_settings),
+    svc: ApprovalService = Depends(get_service),
+    store: AutoReviewStore = Depends(get_auto_review_store),
+) -> AutoReviewer:
+    if not hasattr(app.state, "auto_reviewer"):
+        error = _auto_review_config_error(s)
+        if error is not None:
+            # Duyệt tay vẫn chạy; chỉ auto review báo rõ biến nào sai.
+            raise HTTPException(503, f"auto review is misconfigured: {error}")
+        app.state.auto_reviewer = AutoReviewer(
+            svc.list_pending,
+            # Đọc lại chi tiết (get_request): danh sách pending có thể thiếu trường, và
+            # fingerprint phải khớp với đường human-decision.
+            lambda req: svc.evaluate(req.id, actor=AUTO_ACTOR),
+            store,
+            _auto_review_config(s),
+            default_enabled=s.auto_review_default_enabled,
+        )
+    return app.state.auto_reviewer
+
+
+def start_auto_review() -> None:
+    """Start the background scan; it stays idle until the switch is on."""
+    try:
+        s = get_settings()
+        if not s.auto_review_worker_enabled:
+            return
+        error = _auto_review_config_error(s)
+        if error is not None:
+            LOGGER.error("Auto review worker not started: misconfigured: %s", error)
+            return
+        reviewer = get_auto_reviewer(s, get_service(s), get_auto_review_store(s))
+        reviewer.start()
+    except Exception:
+        # The API still serves manual review; /auto-review/status shows worker_alive=false.
+        LOGGER.exception("Auto review worker did not start")
+
+
+def stop_auto_review() -> None:
+    reviewer = getattr(app.state, "auto_reviewer", None)
+    if reviewer is not None:
+        reviewer.stop()
+
+
 def _approval_labels(approvals: tuple[dict[str, str], ...]) -> list[str]:
     labels: list[str] = []
     for approval in approvals:
@@ -526,9 +678,13 @@ def health():
 def capabilities(
     s: Settings = Depends(get_settings),
     feedback_store: AIReviewFeedbackStore = Depends(get_ai_review_feedback_store),
+    auto_review_store: AutoReviewStore = Depends(get_auto_review_store),
     x_reason_admin_key: str = Header(default="", alias="X-Reason-Admin-Key"),
 ) -> dict[str, bool]:
     """What the caller's server-side credentials can use now; changes nothing."""
+    auto_review_available = (
+        auto_review_store.available and _auto_review_config_error(s) is None
+    )
     return {
         # Batch apply is removed; still sent as false for BFFs that require the field.
         "batch_apply_enabled": False,
@@ -537,6 +693,10 @@ def capabilities(
         "reason_knowledge_enabled": _reason_admin_check(s, x_reason_admin_key) is None,
         "reject_enabled": s.cyberark_reject_enabled,
         "ai_review_feedback_enabled": feedback_store.available,
+        # Auto review usable (store + settings), whether or not its switch is on. The old
+        # name stays until the ITSM frontend moves to auto_review_available.
+        "auto_review_available": auto_review_available,
+        "auto_review_enabled": auto_review_available,
     }
 
 
@@ -921,3 +1081,147 @@ def evaluate(
         LOGGER.exception("Request evaluation failed request_id=%s", request_id)
         raise HTTPException(502, f"không xử lý được request: {type(exc).__name__}") from exc
     return _out(d, False)
+
+
+@app.get("/auto-review/status", dependencies=[Depends(require_key)])
+def auto_review_status(reviewer: AutoReviewer = Depends(get_auto_reviewer)) -> dict:
+    """Switch, last cycle, queue counts and settings of the automatic review."""
+    try:
+        return reviewer.status()
+    except RuntimeError as exc:
+        raise HTTPException(503, "auto review store unavailable") from exc
+
+
+@app.put("/auto-review/enabled", dependencies=[Depends(require_key)])
+def auto_review_toggle(
+    body: AutoReviewToggleIn,
+    actor: str = Depends(actor_of),
+    s: Settings = Depends(get_settings),
+    reviewer: AutoReviewer = Depends(get_auto_reviewer),
+) -> dict:
+    """Turn the automatic scan + evaluation on/off (kept across restarts, who/when recorded).
+
+    Only evaluation runs automatically; approving still needs a human decision. Each change
+    also goes to the main audit log: it changes load on the LLM, ITSupport and PVWA."""
+    try:
+        reviewer.set_enabled(body.enabled, actor)
+    except RuntimeError as exc:
+        raise HTTPException(503, "auto review store unavailable") from exc
+    try:
+        AuditLog(s.audit_log_path).record_event("auto_review_toggle", actor, enabled=body.enabled)
+    except OSError:
+        # The switch is already changed and kept with actor/time in the store's history.
+        LOGGER.exception("Auto review toggle could not be written to the audit log")
+    try:
+        return reviewer.status()
+    except RuntimeError as exc:
+        raise HTTPException(503, "auto review store unavailable") from exc
+
+
+@app.post("/auto-review/run", status_code=202, dependencies=[Depends(require_key)])
+def auto_review_run(reviewer: AutoReviewer = Depends(get_auto_reviewer)) -> dict:
+    """Scan and evaluate once now, also while the switch is off."""
+    if not reviewer.worker_alive:
+        raise HTTPException(503, "auto review worker is not running")
+    return {"started": reviewer.trigger(), "running": True}
+
+
+@app.get("/auto-review/items", response_model=AutoReviewPage, dependencies=[Depends(require_key)])
+def auto_review_items(
+    state: str | None = Query(None, pattern="^(" + "|".join(STATES) + ")$"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    store: AutoReviewStore = Depends(get_auto_review_store),
+):
+    try:
+        items, total = store.list(state, limit, offset)
+    except RuntimeError as exc:
+        raise HTTPException(503, "auto review store unavailable") from exc
+    return AutoReviewPage(total=total, items=items)
+
+
+@app.post(
+    "/auto-review/items/{request_id}/requeue",
+    response_model=AutoReviewItemOut,
+    dependencies=[Depends(require_key)],
+)
+def auto_review_requeue(
+    request_id: str = Path(min_length=1, max_length=200),
+    store: AutoReviewStore = Depends(get_auto_review_store),
+    reviewer: AutoReviewer = Depends(get_auto_reviewer),
+):
+    """Evaluate the request again on the next cycle (started right away)."""
+    try:
+        item = store.requeue(request_id, datetime.now().astimezone())
+    except KeyError as exc:
+        raise HTTPException(404, "request is not in the auto review queue") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, "auto review store unavailable") from exc
+    if reviewer.worker_alive:
+        reviewer.trigger()
+    return item
+
+
+@app.get(
+    "/requests/{request_id}/comments",
+    response_model=ReviewCommentPage,
+    dependencies=[Depends(require_key)],
+)
+def list_review_comments(
+    request_id: str = Path(min_length=1, max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    store: AutoReviewStore = Depends(get_auto_review_store),
+):
+    try:
+        items, total = store.comments(request_id, limit, offset)
+    except RuntimeError as exc:
+        raise HTTPException(503, "review comment store unavailable") from exc
+    return ReviewCommentPage(total=total, items=items)
+
+
+@app.post(
+    "/requests/{request_id}/comments",
+    response_model=ReviewCommentOut,
+    status_code=201,
+    dependencies=[Depends(require_key)],
+)
+def add_review_comment(
+    body: ReviewCommentIn,
+    request_id: str = Path(min_length=1, max_length=200),
+    actor: str = Depends(actor_of),
+    store: AutoReviewStore = Depends(get_auto_review_store),
+    svc: ApprovalService = Depends(get_service),
+):
+    """A reviewer's note on a request; advisory, never read by the policy engine.
+
+    Only for a request in the auto review queue or readable on CyberArk (also when auto
+    review is off), at most ``MAX_COMMENTS_PER_REQUEST`` per request."""
+    try:
+        queued = store.has_request(request_id)
+    except RuntimeError as exc:
+        raise HTTPException(503, "review comment store unavailable") from exc
+    if not queued:
+        try:
+            svc.get_request(request_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise HTTPException(404, "request not found on CyberArk") from exc
+            raise HTTPException(503, "could not check the request on CyberArk") from exc
+        except Exception as exc:
+            LOGGER.exception("Comment request check failed request_id=%s", request_id)
+            raise HTTPException(503, "could not check the request on CyberArk") from exc
+    try:
+        return store.add_comment(
+            request_id, body.comment, actor, datetime.now().astimezone(), body.snapshot_fingerprint
+        )
+    except CommentLimitReached as exc:
+        raise HTTPException(
+            409, f"request already has {MAX_COMMENTS_PER_REQUEST} comments"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, "review comment store unavailable") from exc

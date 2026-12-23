@@ -7,6 +7,13 @@ from app.ports import CyberArkPort
 
 LOGGER = logging.getLogger(__name__)
 
+#: CyberArk request fields an approval depends on; a change in any of them makes an earlier
+#: evaluation stale (here and in the auto-review queue).
+APPROVAL_FIELDS = (
+    "id", "requester", "safe", "account", "reason", "start", "end",
+    "status", "target_address", "operation", "access_type", "platform", "policy_id",
+)
+
 
 class ApprovalService:
     """Điều phối: lấy request -> đánh giá -> ghi audit.
@@ -19,11 +26,7 @@ class ApprovalService:
     @staticmethod
     def _approval_snapshot_matches(expected: AccessRequest, latest: AccessRequest) -> bool:
         """Reject approval when approval-relevant CyberArk data changed after evaluation."""
-        fields = (
-            "id", "requester", "safe", "account", "reason", "start", "end",
-            "status", "target_address", "operation", "access_type", "platform", "policy_id",
-        )
-        return all(getattr(expected, field) == getattr(latest, field) for field in fields)
+        return all(getattr(expected, field) == getattr(latest, field) for field in APPROVAL_FIELDS)
 
     def __init__(
         self,
@@ -42,6 +45,10 @@ class ApprovalService:
 
     def list_pending(self) -> list[AccessRequest]:
         return self._cyberark.list_pending()
+
+    def get_request(self, request_id: str) -> AccessRequest:
+        """Đọc một request trên CyberArk; không đánh giá, không ghi audit."""
+        return self._cyberark.get_request(request_id)
 
     def review(self, request_id: str) -> Decision:
         """Build a read-only review snapshot without writing an audit entry."""

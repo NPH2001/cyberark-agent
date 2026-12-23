@@ -23,6 +23,10 @@ Luồng: `eligibility` (Pending, request còn hiệu lực không quá 24 giờ,
     # Nếu Confirm timeout/5xx, không retry apply; đối soát thủ công:
     curl -X POST "localhost:8000/requests/123/reconcile" -H "X-API-Key: $API_KEY"
 
+## Tự động quét và đánh giá (Auto review)
+
+Worker nền quét request pending và đánh giá thử (policy + AI Review), không bao giờ duyệt hay từ chối; bật/tắt qua `PUT /auto-review/enabled`. Chi tiết luồng, API và cấu hình: [docs/AUTO_REVIEW.md](docs/AUTO_REVIEW.md).
+
 ## Quy chuẩn phát triển
 
 Quy chuẩn SOLID, DRY, KISS và YAGNI đã được đưa vào repository:
