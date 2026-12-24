@@ -49,7 +49,7 @@ Trạng thái: `queued` → `running` → `evaluated` | `queued` (chờ thử l�
 | GET | `/auto-review/status` | Công tắc, người đổi gần nhất, lịch sử bật/tắt, lượt gần nhất, số request theo trạng thái, cấu hình |
 | PUT | `/auto-review/enabled` | `{"enabled": bool}`; lưu bền, ghi người đổi |
 | POST | `/auto-review/run` | Chạy một lượt ngay (202); 503 khi worker không chạy |
-| GET | `/auto-review/items?state=&limit=&offset=` | Hàng đợi kèm kết quả policy, AI Review, số ý kiến |
+| GET | `/auto-review/items?state=&limit=&offset=` | Hàng đợi kèm kết quả policy, AI Review, số ý kiến; `generated_at` là lúc đọc trang theo đồng hồ approver (UTC), để bên gọi tính tuổi `evaluated_at` mà không dựa vào đồng hồ của mình |
 | POST | `/auto-review/items/{id}/requeue` | Đánh giá lại; 404 không có, 409 đã đóng/đang chạy |
 | GET | `/requests/{id}/comments` | Ý kiến bổ sung, mới nhất trước |
 | POST | `/requests/{id}/comments` | `{"comment": str ≤1000, "snapshot_fingerprint"?: hex64}`; 404 khi request không có trong hàng đợi và không đọc được trên CyberArk; 409 khi đã đủ 50 ý kiến |

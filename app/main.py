@@ -5,7 +5,7 @@ import re
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
@@ -320,6 +320,9 @@ class AutoReviewItemOut(BaseModel):
 class AutoReviewPage(BaseModel):
     total: int
     items: list[AutoReviewItemOut]
+    # When this page was read, in the approver's clock: a caller ages each ``evaluated_at``
+    # against it, not against its own clock, which may differ from the approver's.
+    generated_at: str
 
 
 class ReviewCommentIn(BaseModel):
@@ -1137,7 +1140,8 @@ def auto_review_items(
         items, total = store.list(state, limit, offset)
     except RuntimeError as exc:
         raise HTTPException(503, "auto review store unavailable") from exc
-    return AutoReviewPage(total=total, items=items)
+    # Read after the list, so no item's evaluated_at is later than the page.
+    return AutoReviewPage(total=total, items=items, generated_at=datetime.now(UTC).isoformat())
 
 
 @app.post(

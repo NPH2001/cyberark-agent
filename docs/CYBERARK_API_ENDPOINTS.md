@@ -162,6 +162,12 @@ Response có các field tương thích với `/evaluate`, đồng thời bổ su
 - `checks[].source`, `checks[].code`, `checks[].evidence`;
 - `evaluated_at`, `snapshot_fingerprint`.
 
+Check `eligibility` trả thời lượng dưới dạng số trong `evidence` khi đã tính được (mã `ELIGIBLE` hoặc
+`DURATION_EXCEEDED`): `{"duration_minutes": 60.0, "max_duration_minutes": 240}`, để màn hình hiện
+"giới hạn chính sách / thực tế" mà không phải đọc số từ `detail`. Các lỗi trước bước này (`NOT_PENDING`,
+`EXCLUDED_SAFE`, `INVALID_WINDOW`, `EXPIRED_WINDOW`) không có `evidence`; `REQUEST_WINDOW_EXCEEDED` giữ
+`request_end_horizon_minutes`, `max_request_end_horizon_minutes`.
+
 Không trả raw payload upstream, token, password hoặc credential.
 
 ### 2.5. Đánh giá một request

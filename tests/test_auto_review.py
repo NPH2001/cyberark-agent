@@ -407,6 +407,17 @@ def test_api_items_and_requeue(client):
     assert client.post("/auto-review/items/7/requeue", headers=HEADERS).status_code == 409
 
 
+def test_api_items_page_is_dated_in_the_approver_clock(client):
+    """generated_at lets a caller age evaluated_at without trusting its own clock."""
+    client.reviewer.run_cycle()
+    before = datetime.now(UTC)
+    page = client.get("/auto-review/items", headers=HEADERS).json()
+    generated = datetime.fromisoformat(page["generated_at"])
+    assert generated.tzinfo is not None
+    assert before <= generated <= datetime.now(UTC)
+    assert datetime.fromisoformat(page["items"][0]["evaluated_at"]) <= generated
+
+
 def test_api_comments(client):
     r = client.post(
         "/requests/7/comments", json={"comment": "Owner xác nhận qua điện thoại"}, headers=HEADERS
