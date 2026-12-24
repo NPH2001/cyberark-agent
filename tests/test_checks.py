@@ -148,6 +148,20 @@ def test_request_duration_at_24_hours_is_allowed_by_request_window():
     assert check.code == "DURATION_EXCEEDED"
     assert "24 giờ" in check.detail
     assert "0 phút" not in check.detail
+    assert check.evidence == {"duration_minutes": 24 * 60, "max_duration_minutes": 240}
+
+
+def test_eligible_request_reports_its_duration_against_the_policy():
+    decision = ev().evaluate(make("restart service nginx do lỗi timeout port 443", 8, 9))
+    check = next(item for item in decision.checks if item.name == "eligibility")
+    assert check.code == "ELIGIBLE"
+    assert check.evidence == {"duration_minutes": 60, "max_duration_minutes": 240}
+
+
+def test_failures_before_duration_carry_no_duration_evidence():
+    check = next(c for c in ev().evaluate(make(CR_REASON, status="Confirmed")).checks if c.name == "eligibility")
+    assert check.code == "NOT_PENDING"
+    assert check.evidence is None
 
 
 def test_backup_reason_with_db_and_t24_is_understandable():

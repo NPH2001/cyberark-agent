@@ -49,6 +49,9 @@ def check_eligibility(
                 "max_request_end_horizon_minutes": MAX_REQUEST_DURATION_MINUTES,
             },
         )
+    # The policy limit and the requested length, as numbers, so a screen can show both
+    # without reading them back out of ``detail``.
+    duration = {"duration_minutes": minutes, "max_duration_minutes": max_duration_minutes}
     if minutes > max_duration_minutes:
         return CheckResult(
             NAME,
@@ -56,5 +59,6 @@ def check_eligibility(
             f"thời lượng {format_duration(minutes)} vượt chính sách "
             f"{format_duration(max_duration_minutes)}",
             code="DURATION_EXCEEDED",
+            evidence=duration,
         )
-    return CheckResult(NAME, True, "đạt", code="ELIGIBLE")
+    return CheckResult(NAME, True, "đạt", code="ELIGIBLE", evidence=duration)
